@@ -13,6 +13,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import com.rvc.app.inject.InjectMode
+import com.rvc.app.inject.WhaleShizukuLauncher
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,6 +37,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         AppAudioPreview.onnxBlockSec = core.prefs.getString("block_sec", "0.64") ?: "0.64"
         AppAudioPreview.onnxExperimentalRelativeGate = BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_adaptive_gate", false)
         AppAudioPreview.onnxExperimentalIndex = BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_index", false)
+        VirtualMicEngine.currentMode = runCatching { InjectMode.valueOf(core.prefs.getString("vm_inject_mode", "SHIZUKU") ?: "SHIZUKU") }.getOrDefault(InjectMode.SHIZUKU)
     }
 
     // ---------------- 1:1 UI 外观状态 ----------------
@@ -2562,6 +2565,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         VirtualMicEngine.comfortNoiseEnabled = on
     }
     fun setInjectComfort(v: Boolean) {
+        if (_injectMode.value == InjectMode.SHIZUKU) return
         _injectComfort.value = v
         VirtualMicEngine.comfortNoiseEnabled = v
         core.prefs.edit().putBoolean("inject_comfort", v).apply()
@@ -2969,6 +2973,30 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     private val _injectRunning = MutableStateFlow(VirtualMicEngine.isRunning())
     val injectRunning: StateFlow<Boolean> = _injectRunning.asStateFlow()
 
+    private val _injectMode = MutableStateFlow(
+        runCatching { InjectMode.valueOf(core.prefs.getString("vm_inject_mode", "SHIZUKU") ?: "SHIZUKU") }.getOrDefault(InjectMode.SHIZUKU)
+    )
+    val injectMode: StateFlow<InjectMode> = _injectMode.asStateFlow()
+    fun setInjectMode(mode: InjectMode) {
+        if (mode == InjectMode.PRIV_APP || mode == InjectMode.SHM) return
+        val app = getApplication<Application>()
+        if (mode == InjectMode.SHIZUKU && !WhaleShizukuLauncher.shizukuPermitted(app)) {
+            WhaleShizukuLauncher.requestShizukuPermission(app) { granted ->
+                if (granted) setInjectMode(InjectMode.SHIZUKU) else _notice.value = "需要先授权官方 Shizuku，或切换到 Root/普通模式"
+            }
+            return
+        }
+        val blocked = if (mode == InjectMode.SHIZUKU) WhaleShizukuLauncher.gateBlockedReason(app) else null
+        if (blocked != null) { _notice.value = blocked; return }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { VirtualMicEngine.release(app) }
+            VirtualMicEngine.currentMode = mode
+            _injectMode.value = mode
+            core.prefs.edit().putString("vm_inject_mode", mode.name).apply()
+            _injectRunning.value = false
+        }
+    }
+
     private val _rootType = MutableStateFlow("检测中")
     val rootType: StateFlow<String> = _rootType.asStateFlow()
 
@@ -3074,6 +3102,13 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         //
         // 现在：自动帮他开变声，开成功后继续建立注入通道。
         // 只有变声确实起不来（缺模型等）才报错，并且说清楚缺什么。
+        if (_injectMode.value == InjectMode.NORMAL) return "普通模式不建立注入通道"
+        if (_injectMode.value == InjectMode.SHIZUKU) {
+            WhaleShizukuLauncher.gateBlockedReason(getApplication())?.let { return it }
+        }
+        if (_injectMode.value == InjectMode.SHIZUKU && !WhaleShizukuLauncher.shizukuPermitted(getApplication())) {
+            return "需要先安装官方 Shizuku 并授予鲸变权限，或切换到 Root/普通模式"
+        }
         if (!AppAudioPreview.isRunning()) {
             _notice.value = "正在先启动变声（注入需要音源）…"
             setHalActive(true)
@@ -3092,6 +3127,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         // 【v0.3.6】注入开启后不可能处于"后台挂起"状态 —— 清掉标记，
         // 避免回前台时 resumeFromBackground 又走一遍启动流程（重复创建引擎）。
         suspendedByBackground = false
+        if (_injectMode.value == InjectMode.NORMAL) return "普通模式不建立注入通道"
         _injectOpening.value = true
         _notice.value = "正在建立注入通道…"
         openInjectAsync()
@@ -3120,7 +3156,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         val targets = _injectTargets.value.ifEmpty { FALLBACK_TARGETS.toSet() }
         val req = injectReqSeq.next()
-        VirtualMicEngine.startHelper(ctx, targets.toList()) { ok, err, cancelled ->
+        val completion: (Boolean, String?, Boolean) -> Unit = completion@{ ok, err, cancelled ->
             // 被更新请求取代：只允许"复位建立中"，绝不覆盖新请求的提示语与运行态。
             val latest = injectReqSeq.isLatest(req)
             if (cancelled) {
@@ -3129,18 +3165,23 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     _injectRunning.value = false
                     _notice.value = "注入通道建立被新的请求取代，正在重试…"
                 }
-                return@startHelper
+                return@completion
             }
             if (!latest) {
                 // 迟到的旧请求结果：连 _injectOpening 都不能动，
                 // 那可能是新请求刚置真的。只记诊断。
-                return@startHelper
+                return@completion
             }
             _injectRunning.value = ok
             _injectOpening.value = false
             _notice.value = if (ok) "注入通道已开启，覆盖 ${targets.size} 类录音源"
                             else "注入通道创建失败：${err ?: "未知原因"}"
             if (ok) startInjectWatchdog()
+        }
+        when (_injectMode.value) {
+            InjectMode.SHIZUKU -> VirtualMicEngine.startShizuku(ctx, targets.toList(), onState = completion)
+            InjectMode.ROOT -> VirtualMicEngine.startHelper(ctx, targets.toList(), completion)
+            else -> completion(false, "普通模式不建立注入通道", false)
         }
     }
 

@@ -158,6 +158,8 @@ dependencies {
     // 原生库直接放在 jniLibs（libonnxruntime.so / libonnxruntime4j_jni.so），
     // 这里只引 Java 绑定，避免与 aar 内同名 .so 冲突。
     implementation(files("libs/onnxruntime-qnn-1.22.0.jar"))
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     // Compose 运行时(Compose Multiplatform 的 androidx 映射,由 Miuix 传递依赖带入,
     // 这里显式声明 android 平台变体)

@@ -1,4 +1,5 @@
 package com.rvc.app
+import com.rvc.app.inject.InjectMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ fun VirtualMicScreen(
     val injectName by vm.injectSourceName.collectAsStateWithLifecycle()
     val injectTargets by vm.injectTargets.collectAsStateWithLifecycle()
     val injectRunning by vm.injectRunning.collectAsStateWithLifecycle()
+    val injectMode by vm.injectMode.collectAsStateWithLifecycle()
     val injectOpening by vm.injectOpening.collectAsStateWithLifecycle()
     // 【P1-E】按需注入：当前是否启用 + 此刻正在为谁注入
     val injectAuto by vm.injectAuto.collectAsStateWithLifecycle()
@@ -138,6 +140,20 @@ fun VirtualMicScreen(
                         color = UiPalette.Idle,
                         modifier = Modifier.padding(top = 6.dp),
                     )
+                }
+            }
+        }
+
+        item(key = "inject-mode") {
+            Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("注入模式")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        listOf(InjectMode.SHIZUKU to "Shizuku 免 Root", InjectMode.ROOT to "Root", InjectMode.NORMAL to "普通").forEach { (mode, label) ->
+                            TextButton(text = if (injectMode == mode) "● $label" else label, onClick = { vm.setInjectMode(mode) })
+                        }
+                    }
+                    Text("Shizuku 授权：${if (snapshot?.shizukuGranted == true) "已授权" else "未授权/未安装"}", fontSize = 12.sp)
                 }
             }
         }

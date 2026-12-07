@@ -11,7 +11,7 @@ import android.os.Build
  * 设计原则（不吹牛）：
  *  - 所有数据都来自本机真实 API，不做假状态。
  *  - AudioManager.getDevices() 不需要 root，普通应用即可枚举。
- *  - AudioPolicy（LOOP_BACK|RENDER）+ createAudioTrackSource 需要 root，
+ *  - AudioPolicy LOOP_BACK + createAudioTrackSource 需要 shell（uid 2000，经 Shizuku）或 root 身份；普通应用进程没有 MODIFY_AUDIO_ROUTING。
  *    这里只做「能力探测 + 状态读取」，真正的注入由 [VirtualMicEngine] 负责。
  */
 object VirtualMic {
@@ -50,6 +50,10 @@ object VirtualMic {
         val rootOk: Boolean,
         val rootType: String,
         val summary: String,
+        val mode: com.rvc.app.inject.InjectMode = com.rvc.app.inject.InjectMode.NORMAL,
+        val shizukuGranted: Boolean = false,
+        val shellRoutingStatus: String = "unknown",
+        val rootAvailable: Boolean = false,
     )
 
     /** 枚举输入设备（真实调用）。 */
@@ -175,13 +179,27 @@ object VirtualMic {
         val inj = injectCandidates(ctx)
         val pol = readPolicyState(ctx, rootType)
         val rootOk = rootType != "none"
+        val shizukuGranted = com.rvc.app.inject.WhaleShizukuLauncher.shizukuPermitted(ctx)
+        val mode = when {
+            com.rvc.app.inject.WhaleShizukuLauncher.isForceNormal(ctx) -> com.rvc.app.inject.InjectMode.NORMAL
+            VirtualMicEngine.currentMode == com.rvc.app.inject.InjectMode.ROOT && rootOk -> com.rvc.app.inject.InjectMode.ROOT
+            shizukuGranted -> com.rvc.app.inject.InjectMode.SHIZUKU
+            rootOk -> com.rvc.app.inject.InjectMode.ROOT
+            else -> com.rvc.app.inject.InjectMode.NORMAL
+        }
+        val gate = com.rvc.app.inject.WhaleShizukuLauncher.gateBlockedReason(ctx)
+        val shellRoutingStatus = if (gate?.contains("系统不允许 Shizuku / adb 注入麦克风") == true) "no_route" else "unknown"
         val summary = buildString {
             append("采集 ${caps.size} 路 · 注入 ${inj.size} 路")
             append(" · 路由策略 ")
             append(if (pol.registered) "已注册" else "未注册")
             append(" · ")
-            append(if (rootOk) "root $rootType" else "未授权 root")
+            append(when (mode) {
+                com.rvc.app.inject.InjectMode.SHIZUKU -> "Shizuku 免 Root"
+                com.rvc.app.inject.InjectMode.ROOT -> "Root $rootType"
+                else -> "普通模式（无注入）"
+            })
         }
-        return Snapshot(caps, inj, pol, rootOk, rootType, summary)
+        return Snapshot(caps, inj, pol, rootOk, rootType, summary, mode, shizukuGranted, shellRoutingStatus, rootOk)
     }
 }
