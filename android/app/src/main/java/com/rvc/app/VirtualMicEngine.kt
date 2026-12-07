@@ -495,16 +495,24 @@ object VirtualMicEngine {
         //   根本不会把目标指到我们即将创建的新代际上。真正会误杀新代际的是
         //   「先领号再 cleanup」——那才是旧代码的写法。
         val gen = synchronized(lifecycleCleanupLock) {
-            life.beginAfterCleanup { stale ->
+            val g = life.beginAfterCleanup { stale ->
                 val staleSink = currentSink
                 if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
                 cleanupDetached(stale, reason = "startHelper 前置清场")
             }
+            synchronized(this) {
+                if (life.isOwner(g)) {
+                    cachedAppCtx = ctx.applicationContext
+                    lastError = null
+                    diagDir = ctx.filesDir?.absolutePath
+                    currentMode = InjectMode.ROOT
+                    currentSink = null
+                    currentGen = g
+                    RvcResampler.reset()
+                }
+            }
+            g
         }
-        cachedAppCtx = ctx.applicationContext
-        lastError = null
-        diagDir = ctx.filesDir?.absolutePath
-        RvcResampler.reset()
 
         // 每个请求一张"终态只发一次"的票（见 finishStart）
         val ticket = life.newTicket(gen)
@@ -922,22 +930,30 @@ object VirtualMicEngine {
         cachedAppCtx = appCtx
         Thread({
             val gen = synchronized(lifecycleCleanupLock) {
-                life.beginAfterCleanup { stale ->
+                val g = life.beginAfterCleanup { stale ->
                     val staleSink = currentSink
                     if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
                     cleanupDetached(stale, "startShizuku 前置清场")
                 }
+                synchronized(this) {
+                    if (life.isOwner(g)) {
+                        currentSink = null
+                        currentGen = g
+                        currentMode = InjectMode.SHIZUKU
+                        registered = false
+                        lastError = null
+                        RvcResampler.reset()
+                    }
+                }
+                g
             }
-            currentSink = null
-            currentGen = gen
-            currentMode = InjectMode.SHIZUKU
-            registered = false
-            lastError = null
-            RvcResampler.reset()
             val gateErr = WhaleShizukuLauncher.gateBlockedReason(appCtx)
             if (gateErr != null) {
+                if (!cleanupHelper(gen, "Shizuku 记忆门拒绝")) {
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
                 lastError = gateErr
-                cleanupHelper(gen, "Shizuku 记忆门拒绝")
                 onState(false, gateErr, false)
                 return@Thread
             }
@@ -947,8 +963,11 @@ object VirtualMicEngine {
             if (!latch.await(40, java.util.concurrent.TimeUnit.SECONDS)) result.set("注入服务连接超时")
             val bindErr = result.get()
             if (bindErr != null) {
+                if (!cleanupHelper(gen, "Shizuku bind 失败")) {
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
                 lastError = bindErr
-                cleanupHelper(gen, "Shizuku bind 失败")
                 onState(false, bindErr, false)
                 return@Thread
             }
@@ -957,9 +976,12 @@ object VirtualMicEngine {
             val presets = (targets.ifEmpty { DEFAULT_TARGETS }).map { it.preset }.toIntArray()
             val armErr = WhaleShizukuLauncher.arm(uids, auto, 60_000L, presets)
             if (armErr != null) {
+                if (!cleanupHelper(gen, "Shizuku arm 失败")) {
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
                 if (com.rvc.app.inject.ShellRouteGate.isRoutingErr(armErr)) WhaleShizukuLauncher.rememberShellNoRoute(appCtx)
                 lastError = armErr
-                cleanupHelper(gen, "Shizuku arm 失败")
                 onState(false, armErr, false)
                 return@Thread
             }
@@ -968,11 +990,22 @@ object VirtualMicEngine {
                 onState(false, "已被更新的启动请求取代", true)
                 return@Thread
             }
-            currentSink = BinderInjectSink(WhaleShizukuLauncher, gen)
-            currentGen = gen
-            currentMode = InjectMode.SHIZUKU
-            registered = true
-            lastError = null
+            val started = synchronized(lifecycleCleanupLock) {
+                if (!life.isOwner(gen)) false
+                else synchronized(this) {
+                    currentSink = BinderInjectSink(WhaleShizukuLauncher, gen)
+                    currentGen = gen
+                    currentMode = InjectMode.SHIZUKU
+                    registered = true
+                    lastError = null
+                    true
+                }
+            }
+            if (!started) {
+                WhaleShizukuLauncher.stop(appCtx)
+                onState(false, ERR_SUPERSEDED, true)
+                return@Thread
+            }
             onState(true, null, false)
         }, "vmic-shizuku-start").apply { isDaemon = true; start() }
     }
