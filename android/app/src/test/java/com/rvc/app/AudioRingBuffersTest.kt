@@ -95,18 +95,27 @@ class AudioRingBuffersTest {
     }
 
     @Test fun outputSpscConcurrencyPreservesSequence() {
+        // 只验证并发下的可见性/顺序：消费前先等够整块，避免触发欠载淡入（淡入会按设计
+        // 缩放样本幅度，不能再用"逐样本精确相等"去断言）。
         val ring=OutputSpscRing(capacitySamples=4096,fadeSamples=32);val count=200_000
-        val error=AtomicReference<Throwable?>(null);val done=CountDownLatch(1)
+        val error=AtomicReference<Throwable?>(null)
         val producer=Thread {
             try {var i=0;while(i<count){val n=minOf(128,count-i);val a=FloatArray(n){(i+it).toFloat()};i+=ring.write(a);if(n==0)Thread.yield()}}
-            catch(t:Throwable){error.set(t)} finally {done.countDown()}
-        }
-        val consumer=Thread {
-            try {var expected=0;val a=FloatArray(173);while(expected<count){val n=ring.read(a,0,minOf(a.size,count-expected));for(i in 0 until n){if(a[i]!=expected.toFloat())throw AssertionError("sequence $expected got ${a[i]}");expected++};if(n==0)Thread.yield()}}
             catch(t:Throwable){error.set(t)}
         }
-        producer.start();consumer.start();producer.join(10_000);consumer.join(10_000)
+        val consumer=Thread {
+            try {var expected=0;val a=FloatArray(173)
+                while(expected<count){
+                    val want=minOf(a.size,count-expected)
+                    if(ring.bufferedSamples()<want){Thread.yield();continue}
+                    val n=ring.read(a,0,want)
+                    for(i in 0 until n){if(a[i]!=expected.toFloat())throw AssertionError("sequence $expected got ${a[i]}");expected++}
+                }}
+            catch(t:Throwable){error.set(t)}
+        }
+        producer.start();consumer.start();producer.join(15_000);consumer.join(15_000)
         assertFalse(producer.isAlive);assertFalse(consumer.isAlive);assertNull(error.get())
+        assertEquals(0L,ring.underrunCount())
     }
 
     @Test fun defaultTripleThreadSwitchIsOffAndSingleModeSnapshotIsZero() {
