@@ -1181,21 +1181,23 @@ object VirtualMicEngine {
         // 旧写法是两步：先 synchronized 判断 ownerGen != 0，出了临界区再 synchronized
         // 读 ownerGen —— 中间那段窗口里新会话可能刚 beginSession()，于是第二次读到的
         // 是**新代际**，release 就会把刚起来的新 helper 杀掉。合并成一次读即消除该窗口。
-        val g = synchronized(this) {
-            val cur = life.currentOwner
-            if (cur == 0) {
-                // 无存活会话：顺手把可能残留的写端清掉（不是生命周期操作，无副作用）
-                registered = false
-                runCatching { sinkStream?.close() }
-                sinkStream = null
+        val g = synchronized(lifecycleCleanupLock) {
+            val cur = synchronized(this) {
+                val owner = life.currentOwner
+                if (owner == 0) {
+                    registered = false
+                    runCatching { sinkStream?.close() }
+                    sinkStream = null
+                }
+                owner
+            }
+            if (cur == 0 && currentMode == InjectMode.SHIZUKU) {
+                (ctx ?: cachedAppCtx)?.let { runCatching { WhaleShizukuLauncher.stop(it) } }
             }
             cur
         }
         if (g == 0) {
             diag("release 忽略（无存活会话）")
-            if (currentMode == InjectMode.SHIZUKU) {
-                (ctx ?: cachedAppCtx)?.let { runCatching { WhaleShizukuLauncher.stop(it) } }
-            }
             if (ctx != null) WhaleVcTileService.requestSync(ctx)
             return
         }
