@@ -48,6 +48,28 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_index", false)
     )
     val experimentalIndex: StateFlow<Boolean> = _experimentalIndex.asStateFlow()
+    /** 【v0.6.0 阶段 2】三线程音频管线：仅 Debug 可见，默认关，Release 恒 false。 */
+    private val _useTripleThreading = MutableStateFlow(
+        BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_triple_threading", false)
+    )
+    val useTripleThreading: StateFlow<Boolean> = _useTripleThreading.asStateFlow()
+
+    init {
+        // 只有 Debug 构建可能把实验开关带进运行时；Release 恒为 false。
+        if (BuildConfig.DEBUG) AppAudioPreview.useTripleThreading = _useTripleThreading.value
+    }
+
+    fun setUseTripleThreading(on: Boolean) {
+        if (!BuildConfig.DEBUG) return
+        if (AppAudioPreview.isRunning()) {
+            _notice.value = "请先停止变声，再切换三线程管线"
+            return
+        }
+        _useTripleThreading.value = on
+        AppAudioPreview.useTripleThreading = on
+        core.prefs.edit().putBoolean("exp_r13_triple_threading", on).apply()
+        _notice.value = if (on) "三线程音频管线：开（下次启动生效，实验）" else "三线程音频管线：关（单线程，下次启动生效）"
+    }
 
     fun setExperimentalAdaptiveGate(on: Boolean) {
         if (!BuildConfig.DEBUG) return
@@ -3572,6 +3594,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 // 这是诊断的核心：UI 上的几行字放不下也说不清，文件里全都有。
                 // 【v0.3.4 流畅度】文件写入同样不能在主线程 —— 每秒一次 writeText，
                 // 遇到 /data 慢 IO 时会直接卡掉一帧。
+                val threading = AppAudioPreview.threadingMetricsSnapshot()
                 val statusJson = """
 {
   "ts": ${System.currentTimeMillis()},
@@ -3591,6 +3614,15 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
   "injectTargets": ${_injectTargets.value.map { "\"${it.name}\"" }},
   "captureSource": "${_captureSourceName.value}",
   "rootType": "${_rootType.value}",
+  "threading_mode": "${threading.threadingMode}",
+  "input_overruns": ${threading.inputOverruns},
+  "input_dropped_slots": ${threading.inputDroppedSlots},
+  "output_overruns": ${threading.outputOverruns},
+  "output_underruns": ${threading.outputUnderruns},
+  "in_ring_ms": ${threading.inRingMs},
+  "out_ring_ms": ${threading.outRingMs},
+  "in_ring_peak_ms": ${threading.inRingPeakMs},
+  "out_ring_peak_ms": ${threading.outRingPeakMs},
   "notice": "${(_notice.value ?: "").replace("\"", "'").replace("\n", " ")}"
 }
 """

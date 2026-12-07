@@ -140,7 +140,11 @@ object StatusSnapshot {
     }.getOrDefault(false)
 
     /** 生成停机终态 JSON 文本（纯函数，便于单测直接断言字段）。 */
-    internal fun stoppedJson(notice: String?, now: Long = System.currentTimeMillis()): String {
+    internal fun stoppedJson(
+        notice: String?,
+        now: Long = System.currentTimeMillis(),
+        threadingMode: String = "single",
+    ): String {
         val json = JSONObject()
         json.put("ts", now)
         json.put("engineRunning", false)
@@ -159,6 +163,16 @@ object StatusSnapshot {
         json.put("injectTargets", org.json.JSONArray())
         json.put("captureSource", "")
         json.put("rootType", "")
+        // 【v0.6.0 阶段 2】三线程可观测字段（停机态恒为 0 / 当前配置）。
+        json.put("threading_mode", threadingMode)
+        json.put("input_overruns", 0L)
+        json.put("input_dropped_slots", 0L)
+        json.put("output_overruns", 0L)
+        json.put("output_underruns", 0L)
+        json.put("in_ring_ms", 0)
+        json.put("out_ring_ms", 0)
+        json.put("in_ring_peak_ms", 0)
+        json.put("out_ring_peak_ms", 0)
         json.put("notice", notice.orEmpty().replace("\"", "'").replace("\n", " "))
         return json.toString()
     }
