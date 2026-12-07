@@ -50,6 +50,15 @@ jobs:
       - name: verify.sh 参数安全回归（5 个用例）
         run: sh tools/test-verify-args.sh
 
+      - name: 安装离线音频工具测试依赖（NumPy）
+        run: python3 -m pip install --disable-pip-version-check numpy
+
+      - name: v0.6.0 离线 SOLA A/B 与路线 B 延迟探针回归
+        run: |
+          python3 tools/sola_ab.py --self-test
+          python3 tools/test_sola_ab.py
+          python3 tools/test_latency_probe.py
+
   unit-and-build:
     name: 单测 + 双变体构建
     runs-on: ubuntu-latest
