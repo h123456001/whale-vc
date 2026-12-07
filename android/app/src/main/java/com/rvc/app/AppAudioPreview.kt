@@ -40,11 +40,47 @@ object AppAudioPreview {
     private const val INPUT_RATE = 48_000
     private const val OUTPUT_RATE = 40_000
     private const val INPUT_BLOCK = 960 // 20ms @ 48k，避免 AudioRecord 大块堆积
+    /** 三线程模式的播放块：20ms @40k = 800 采样。 */
+    private const val PLAY_BLOCK = 800
+    private const val PLAY_BLOCK_NANOS = 20_000_000L
 
     @Volatile private var running = false
+    /** Emergency rollback: the legacy single-thread path remains the default. */
+    @Volatile var useTripleThreading: Boolean = false
     private var worker: Thread? = null
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
+    private var activeThreading: ThreadingSession? = null
+
+    private class ThreadingSession(
+        val input: InputSpscRing = InputSpscRing(),
+        val output: OutputSpscRing = OutputSpscRing(),
+    ) {
+        @Volatile var stopping = false
+        @Volatile var captureThread: Thread? = null
+        @Volatile var playbackThread: Thread? = null
+        @Volatile var inferenceThread: Thread? = null
+        @Volatile var inputRate = 48_000
+        @Volatile var outputRate = 40_000
+        fun wakeInput() { inferenceThread?.let(java.util.concurrent.locks.LockSupport::unpark) }
+        fun snapshot(): ThreadingMetricsSnapshot = ThreadingMetricsSnapshot(
+            threadingMode = "triple",
+            inputOverruns = input.overrunCount(),
+            inputDroppedSlots = input.droppedSlots(),
+            outputOverruns = output.overrunCount(),
+            outputUnderruns = output.underrunCount(),
+            inRingMs = input.bufferedMs(inputRate),
+            outRingMs = output.bufferedMs(outputRate),
+            inRingPeakMs = input.peakBufferedMs(inputRate),
+            outRingPeakMs = output.peakBufferedMs(outputRate),
+        )
+        fun interruptAndUnpark() {
+            stopping = true
+            listOf(captureThread, playbackThread, inferenceThread).forEach { t ->
+                if (t != null) { t.interrupt(); java.util.concurrent.locks.LockSupport.unpark(t) }
+            }
+        }
+    }
 
     /**
      * 【P0-03 死锁防护】worker/recorder/player 这几个字段的**专用**锁。
@@ -73,6 +109,8 @@ object AppAudioPreview {
     private class Holder {
         @Volatile var rec: AudioRecord? = null
         @Volatile var track: AudioTrack? = null
+        @Volatile var captureThread: Thread? = null
+        @Volatile var playbackThread: Thread? = null
     }
 
     private val holders = HashMap<Int, Holder>()
@@ -92,12 +130,17 @@ object AppAudioPreview {
     /** 停掉所有登记在册的 AudioRecord（解阻塞各自的 read）并清表。 */
     private fun reapAllHolders(): Int {
         val all = synchronized(stateLock) {
-            val v = holders.values.mapNotNull { it.rec }
+            val v = holders.values.toList()
             holders.clear()
             v
         }
         var n = 0
-        for (r in all) { if (runCatching { r.stop(); true }.getOrDefault(false)) n++ }
+        for (holder in all) {
+            for (t in listOf(holder.captureThread, holder.playbackThread)) {
+                if (t != null) { t.interrupt(); java.util.concurrent.locks.LockSupport.unpark(t) }
+            }
+            holder.rec?.let { if (runCatching { it.stop(); true }.getOrDefault(false)) n++ }
+        }
         return n
     }
 
@@ -158,6 +201,9 @@ object AppAudioPreview {
     @Volatile var muteLocalPlayback: Boolean = false
 
     fun isRunning(): Boolean = running
+
+    fun threadingMetricsSnapshot(): ThreadingMetricsSnapshot =
+        activeThreading?.snapshot() ?: ThreadingMetricsSnapshot(threadingMode = "single")
 
     /**
      * 【v224 / C2】音频路径分段测量：只读系统回报，不碰音频数据。
@@ -350,12 +396,15 @@ object AppAudioPreview {
             onStatus(msg)
             return
         }
+        val tripleSession = if (useTripleThreading) ThreadingSession() else null
         synchronized(stateLock) {
             session = sid
             worker = null
             recorder = null
             player = null
-            holders.putIfAbsent(sid, Holder())
+            val holder=holders.getOrPut(sid){Holder()}
+            if(tripleSession!=null){holder.captureThread=tripleSession.captureThread;holder.playbackThread=tripleSession.playbackThread}
+            activeThreading=tripleSession
         }
         running = true
         injectWritten = 0L
@@ -702,6 +751,19 @@ object AppAudioPreview {
                 // 在这里转成 float 再走后续链路 —— 下游（RNNoise/机架/引擎）全部不变。
                 val pcm16 = ShortArray(INPUT_BLOCK)
 
+                // 【v0.6.0 阶段 2】默认仍走下面这条完整的单线程循环（行为与 v0.5.1 一致）。
+                // 仅当 Debug 开关打开时才走三线程 SPSC 管线。
+                if (tripleSession != null) {
+                    runTriplePipeline(
+                        tripleSession, sid, rec, track, capIsFloat, rnn, rack,
+                        core, context, onStatus,
+                    ) { pushNs ->
+                        lastBlockMs = (pushNs / 1_000_000L).coerceAtLeast(1L)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            adpfSession?.let { s2 -> runCatching { s2.reportActualWorkDuration(pushNs) } }
+                        }
+                    }
+                } else {
                 // 【P0-03】循环条件绑定**自己的代际**，不只是全局 running。
                 // 旧写法 while(running)：新一轮 start() 会把 running 置回 true，
                 // 于是旧 worker 发现 running=true 又继续跑 —— 两个 worker 同时
@@ -1019,10 +1081,26 @@ object AppAudioPreview {
                         }
                     }
                 }
+                }   // end single-thread path
             } catch (t: Throwable) {
                 Log.e(TAG, "preview failed", t)
                 onStatus("试听失败：${t.message ?: t.javaClass.simpleName}")
             } finally {
+                // 【v0.6.0 阶段 2】先停子线程并**有上限 join**，确认它们不再读 rec /
+                // 调 rnn·rack / 写 track·writeRvcOutput，之后才释放这些资源。
+                tripleSession?.let { sess ->
+                    sess.stopping = true
+                    runCatching { rec?.stop() }
+                    runCatching { track?.pause() }
+                    runCatching { track?.flush() }
+                    sess.interruptAndUnpark()
+                    for (t2 in listOf(sess.captureThread, sess.playbackThread)) {
+                        if (t2 != null && t2 !== Thread.currentThread()) runCatching { t2.join(1500) }
+                    }
+                    synchronized(stateLock) {
+                        if (activeThreading === sess) activeThreading = null
+                    }
+                }
                 // ============ 【P0-03】资源释放顺序 ============
                 // 先释放"只属于本线程"的东西（adpf/aec/ns/agc/rnn/rack），
                 // 再碰共享字段 recorder/player —— 并且必须校验代际。
@@ -1100,6 +1178,220 @@ object AppAudioPreview {
             runCatching { core.logToPy("[p0-03] worker 启动失败，已回滚: ${t.message}") }
             onStatus("试听启动失败：${t.message ?: t.javaClass.simpleName}")
         }
+    }
+
+    /**
+     * 【v0.6.0 阶段 2】三线程 SPSC 管线（Debug 实验，默认关闭）。
+     *
+     * 线程职责严格分离：
+     *   · rvc-capture(-19)  ：只读 AudioRecord、跑 rnn/rack、投递 inputRing；绝不碰 Python、
+     *                         绝不调用 track.write / writeRvcOutput。
+     *   · 本函数所在线程(-16)：唯一持 pyLock 的推理线程，消费 inputRing、写 outputRing。
+     *   · rvc-playback(-19) ：唯一调用 track.write 与 VirtualMicEngine.writeRvcOutput 的线程，
+     *                         保护 RvcResampler / InjectComfortNoise / sinkStream 的单写者状态。
+     */
+    private fun runTriplePipeline(
+        sess: ThreadingSession,
+        sid: Int,
+        rec: AudioRecord,
+        track: AudioTrack,
+        capIsFloat: Boolean,
+        rnn: RNNoiseDenoiser?,
+        rack: EchidnaRack?,
+        core: RvcCore,
+        context: Context,
+        onStatus: (String) -> Unit,
+        onPushMeasured: (Long) -> Unit,
+    ) {
+        sess.inputRate = INPUT_RATE
+        sess.outputRate = OUTPUT_RATE
+        val captureBuf = FloatArray(INPUT_BLOCK)
+        val inferBuf = FloatArray(INPUT_BLOCK)
+        val pcm16 = ShortArray(INPUT_BLOCK)
+        val rnnOut = FloatArray(INPUT_BLOCK + 480)
+        val rackOut = FloatArray(INPUT_BLOCK + 480)
+        val playBuf = FloatArray(PLAY_BLOCK)
+        val STARVE_LIMIT = 250
+        val SILENT_LIMIT = 250
+        val capture = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            var silentBlocks = 0
+            var silentWarned = false
+            var echoScore = 0
+            var echoWarned = false
+            var rackBad = 0
+            var rackBypassed = false
+            try {
+                while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
+                    val n = if (capIsFloat) {
+                        rec.read(captureBuf, 0, captureBuf.size, AudioRecord.READ_BLOCKING)
+                    } else {
+                        val m = rec.read(pcm16, 0, pcm16.size)
+                        if (m > 0) for (i in 0 until m) captureBuf[i] = pcm16[i] / 32768.0f
+                        m
+                    }
+                    if (n <= 0) continue
+                    var s = 0.0; var pk = 0.0
+                    for (i in 0 until n) {
+                        val v = captureBuf[i]; s += v.toDouble() * v
+                        val av = kotlin.math.abs(v); if (av > pk) pk = av.toDouble()
+                    }
+                    val rms = kotlin.math.sqrt(s / n)
+                    inputLevel = rms.toFloat()
+                    if (pk < 1e-4) {
+                        silentBlocks++
+                        if (!silentWarned && silentBlocks >= SILENT_LIMIT && VirtualMicEngine.isRunning()) {
+                            silentWarned = true
+                            releaseInjectAsync(context, core, "[input-dead] 连续 $silentBlocks 个块麦克风全零")
+                            onStatus("麦克风连续 5 秒读到全零 —— 已自动关闭注入并恢复原始麦克风。")
+                        }
+                    } else {
+                        silentBlocks = 0; silentWarned = false
+                    }
+                    // 自激回灌：只降本地播放音量，不动写者线程。
+                    var cross = 0; var prev = captureBuf[0]
+                    for (i in 1 until n) {
+                        if ((prev >= 0f) != (captureBuf[i] >= 0f)) cross++
+                        prev = captureBuf[i]
+                    }
+                    val zcr = cross.toDouble() / n
+                    if (rms in 0.18..0.45 && zcr > 0.10) echoScore++ else if (echoScore > 0) echoScore--
+                    if (!echoWarned && echoScore >= 8) {
+                        echoWarned = true
+                        runCatching { track.setVolume(0.25f) }
+                        core.logToPy("[echo] 三线程模式检测到自激，已把本地播放音量降到 25%")
+                        onStatus("检测到外放声音被麦克风录回（自激）。已自动降低播放音量。")
+                    }
+                    var block = captureBuf
+                    var nproc = n
+                    if (rnn != null) {
+                        val m = rnn.process(captureBuf, rnnOut)
+                        if (m > 0) { block = rnnOut; nproc = m }
+                    }
+                    if (rack != null && nproc > 0 && !rackBypassed) {
+                        var prePk = 0.0
+                        for (i in 0 until nproc) { val v = kotlin.math.abs(block[i]).toDouble(); if (v > prePk) prePk = v }
+                        if (rack.process(block, rackOut, nproc)) {
+                            block = rackOut
+                            var outPk = 0.0
+                            for (i in 0 until nproc) { val v = kotlin.math.abs(rackOut[i]).toDouble(); if (v > outPk) outPk = v }
+                            if (prePk > 1e-4 && outPk > prePk * 2.5 && outPk > 1.0) {
+                                if (++rackBad >= 3) { rackBypassed = true; core.logToPy("[rack] 机架增益异常，三线程模式已旁路") }
+                            } else rackBad = 0
+                        }
+                    }
+                    // RNNoise may return up to INPUT_BLOCK+480 samples. Split into ring-sized
+                    // slots; the consumer alone owns readIndex, and a full-ring chunk is dropped.
+                    var off = 0
+                    while (off < nproc) {
+                        val chunk = minOf(INPUT_BLOCK, nproc - off)
+                        sess.input.offer(block, off, chunk)
+                        off += chunk
+                    }
+                    sess.wakeInput()
+                }
+            } catch (t: Throwable) {
+                if (!sess.stopping) Log.e(TAG, "capture failed", t)
+            } finally {
+                sess.wakeInput()
+            }
+        }, "rvc-capture")
+
+        val playback = Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            var nextTick = SystemClock.elapsedRealtimeNanos()
+            try {
+                while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
+                    // 固定 20ms 一拍：read 在欠载时也会填满 playBuf（10ms 余弦淡出）。
+                    sess.output.read(playBuf, 0, playBuf.size)
+                    if (!muteLocalPlayback) {
+                        track.write(playBuf, 0, playBuf.size, AudioTrack.WRITE_BLOCKING)
+                    }
+                    if (VirtualMicEngine.isRunning()) {
+                        val w = VirtualMicEngine.writeRvcOutput(playBuf, OUTPUT_RATE, injectGain)
+                        if (w > 0) injectWritten += w
+                    }
+                    // 静音时 track.write 不阻塞 → 必须自己按 20ms 节拍限速，绝不空转烧核。
+                    nextTick += PLAY_BLOCK_NANOS
+                    val now = SystemClock.elapsedRealtimeNanos()
+                    var wait = nextTick - now
+                    while (!sess.stopping && wait > 0) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(wait)
+                        wait = nextTick - SystemClock.elapsedRealtimeNanos()
+                    }
+                    if (wait <= 0) nextTick = SystemClock.elapsedRealtimeNanos()
+                }
+            } catch (t: Throwable) {
+                if (!sess.stopping) Log.e(TAG, "playback failed", t)
+            }
+        }, "rvc-playback")
+
+        sess.captureThread = capture
+        sess.playbackThread = playback
+        sess.inferenceThread = Thread.currentThread()
+        synchronized(stateLock) {
+            holders[sid]?.captureThread = capture
+            holders[sid]?.playbackThread = playback
+        }
+        capture.start()
+        playback.start()
+        onStatus("三线程音频管线已启动（实验）")
+
+        var starveBlocks = 0
+        var starvedOut = false
+        try {
+            while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
+                // 消费侧合法快进：积压 >=32 槽（640ms）时整步进丢 11 槽（220ms）。
+                if (sess.input.bufferedSlots() >= 32) sess.input.skipOldest()
+                val n = sess.input.poll(inferBuf)
+                if (n <= 0) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(2_000_000L)
+                    continue
+                }
+                val bytes = ByteArray(n * 4)
+                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(inferBuf, 0, n)
+                val tPush0 = SystemClock.elapsedRealtimeNanos()
+                val out = PreviewSession.withPy(sid) {
+                    if (useOnnxRole) core.pyOnnxPush(bytes) else core.pyStreamPush(bytes)
+                }
+                val pushNs = SystemClock.elapsedRealtimeNanos() - tPush0
+                if (out == null) break
+                if (pushNs >= 10_000_000L) onPushMeasured(pushNs)
+                if (out.isNotEmpty()) {
+                    starveBlocks = 0
+                    engineProduced += (out.size / 4).toLong()
+                    val samples = FloatArray(out.size / 4)
+                    ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(samples)
+                    var so = 0.0
+                    for (v in samples) so += v.toDouble() * v
+                    outputLevel = kotlin.math.sqrt(so / samples.size).toFloat()
+                    sess.output.write(samples)
+                } else {
+                    starveBlocks++
+                    if (starveBlocks == STARVE_LIMIT && !starvedOut) {
+                        starvedOut = true
+                        if (VirtualMicEngine.isRunning()) {
+                            releaseInjectAsync(context, core, "[starve] 连续 $STARVE_LIMIT 块零输出")
+                            onStatus("引擎约 5 秒无输出，注入会让对方听到静音 —— 已自动关闭注入。")
+                        } else {
+                            onStatus("引擎约 5 秒无输出，请检查模型是否加载失败")
+                        }
+                    }
+                }
+            }
+        } finally {
+            sess.stopping = true
+            sess.interruptAndUnpark()
+
+        }
+    }
+
+    /** 熔断释放会阻塞 12s（su waitFor），必须离开实时线程异步执行。 */
+    private fun releaseInjectAsync(context: Context, core: RvcCore, reason: String) {
+        runCatching { core.logToPy("$reason → 异步关闭注入") }
+        Thread({
+            runCatching { VirtualMicEngine.release(context) }
+        }, "rvc-inject-release").apply { isDaemon = true }.start()
     }
 
     /**

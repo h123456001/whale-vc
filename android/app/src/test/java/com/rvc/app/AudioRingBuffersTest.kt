@@ -1,0 +1,145 @@
+package com.rvc.app
+
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.Assert.*
+import org.junit.Test
+
+class AudioRingBuffersTest {
+    @Test fun inputFifoAndWraparound500Slots() {
+        val ring=InputSpscRing(slotCount=64,slotSamples=4,dropBatchSlots=11)
+        val dst=FloatArray(4)
+        repeat(500) { n ->
+            assertTrue(ring.offer(floatArrayOf(n.toFloat(),(n+1).toFloat(),(n+2).toFloat(),(n+3).toFloat())))
+            assertEquals(4,ring.poll(dst));assertEquals(n.toFloat(),dst[0])
+        }
+        assertEquals(0,ring.poll(dst));assertEquals(0L,ring.droppedSlots())
+    }
+
+    @Test fun inputOfferCopiesRequestedOffsetAndLength() {
+        val ring = InputSpscRing(slotCount = 4, slotSamples = 3)
+        assertTrue(ring.offer(floatArrayOf(10f, 11f, 12f, 13f, 14f), 1, 3))
+        val dst = FloatArray(3)
+        assertEquals(3, ring.poll(dst))
+        assertArrayEquals(floatArrayOf(11f, 12f, 13f), dst, 0f)
+    }
+
+    @Test fun inputOfferRejectsOutOfBoundsSlice() {
+        val ring = InputSpscRing(slotCount = 4, slotSamples = 3)
+        try {
+            ring.offer(floatArrayOf(1f, 2f, 3f), 2, 2)
+            fail("expected bounds validation")
+        } catch (_: IllegalArgumentException) { }
+        assertEquals(0, ring.bufferedSlots())
+    }
+
+    @Test fun inputEmptyReadAndFullRejectDoNotCorruptUnreadData() {
+        val ring=InputSpscRing()
+        val dst=FloatArray(960)
+        assertEquals(0,ring.poll(dst))
+        repeat(64){assertTrue(ring.offer(FloatArray(960){it.toFloat()}))}
+        assertFalse(ring.offer(FloatArray(960){-1f}))
+        assertEquals(1L,ring.overrunCount());assertEquals(64,ring.bufferedSlots())
+        assertEquals(960,ring.poll(dst));assertEquals(0f,dst[0]);assertEquals(959f,dst[959])
+    }
+
+    @Test fun consumerSkipsOldestElevenSlotsExactly() {
+        val ring=InputSpscRing()
+        repeat(20){ n -> assertTrue(ring.offer(FloatArray(960){ n.toFloat() })) }
+        assertEquals(11,ring.skipOldest())
+        assertEquals(11L,ring.droppedSlots())
+        val dst=FloatArray(960)
+        assertEquals(960,ring.poll(dst));assertEquals(11f,dst[0])
+    }
+
+    @Test fun inputBufferedAndPeakMillisecondsUseSlotGeometry() {
+        val ring=InputSpscRing(slotCount=64,slotSamples=960)
+        repeat(10){ring.offer(FloatArray(960))}
+        assertEquals(200,ring.bufferedMs());assertEquals(200,ring.peakBufferedMs())
+    }
+
+    @Test fun inputSpscConcurrencyPreservesSequence() {
+        val ring=InputSpscRing(slotCount=64,slotSamples=1,dropBatchSlots=11)
+        val done=CountDownLatch(1);val error=AtomicReference<Throwable?>(null);val count=10_000
+        val producer=Thread {
+            try { for(i in 0 until count){val a=floatArrayOf(i.toFloat());while(!ring.offer(a)) Thread.yield()} }
+            catch(t:Throwable){error.set(t)} finally {done.countDown()}
+        }
+        val consumer=Thread {
+            try { var expected=0;val dst=FloatArray(1)
+                while(expected<count){if(ring.poll(dst)==0){Thread.yield();continue};if(dst[0]!=expected.toFloat())error.set(AssertionError("expected $expected got ${dst[0]}"));expected++}
+            }catch(t:Throwable){error.set(t)}
+        }
+        producer.start();consumer.start();producer.join(5000);consumer.join(5000)
+        assertFalse(producer.isAlive);assertFalse(consumer.isAlive);assertNull(error.get())
+    }
+
+    @Test fun outputWraparoundAndOverflowPreserveAcceptedPrefix() {
+        val ring=OutputSpscRing(capacitySamples=8,fadeSamples=4);val src=FloatArray(8){it.toFloat()}
+        assertEquals(8,ring.write(src));val dst=FloatArray(5)
+        assertEquals(5,ring.read(dst));assertArrayEquals(floatArrayOf(0f,1f,2f,3f,4f),dst,0f)
+        val extra=floatArrayOf(8f,9f,10f,11f,12f,13f)
+        assertEquals(5,ring.write(extra));assertEquals(1L,ring.overrunCount())
+        val rest=FloatArray(8);assertEquals(8,ring.read(rest));assertArrayEquals(floatArrayOf(5f,6f,7f,8f,9f,10f,11f,12f),rest,1e-6f)
+    }
+
+    @Test fun outputLongWraparoundPreservesOrder() {
+        val ring=OutputSpscRing(capacitySamples=257,fadeSamples=20);val out=FloatArray(31)
+        var expected=0
+        repeat(5000){
+            val n=minOf(31,257-ring.bufferedSamples())
+            if(n>0){val src=FloatArray(n){(expected+it).toFloat()};assertEquals(n,ring.write(src));expected+=n}
+            val got=ring.read(out,0,17)
+            repeat(got){i->assertEquals((expected-ring.bufferedSamples()-got+i).toFloat(),out[i],0f)}
+        }
+    }
+
+    @Test fun outputUnderrunFadesFromLastSampleToSilence() {
+        val ring=OutputSpscRing(capacitySamples=32,fadeSamples=8)
+        ring.write(FloatArray(8){1f});val first=FloatArray(8);assertEquals(8,ring.read(first))
+        val under=FloatArray(8);assertEquals(0,ring.read(under));assertEquals(1L,ring.underrunCount())
+        assertTrue(kotlin.math.abs(under[0]-1f)<.1f);assertEquals(0f,under.last(),1e-6f)
+        assertTrue(kotlin.math.abs(under[1]-under[0])<.2f)
+    }
+
+    @Test fun outputRecoveryFadesInAndCapacityMetricsAreCorrect() {
+        val ring=OutputSpscRing(capacitySamples=64,fadeSamples=8)
+        ring.write(FloatArray(4){1f});ring.read(FloatArray(8))
+        ring.write(FloatArray(8){1f});val recovered=FloatArray(8);assertEquals(8,ring.read(recovered))
+        assertEquals(0f,recovered[0],1e-6f);assertTrue(recovered[7]>.9f)
+        ring.write(FloatArray(40));assertEquals(1,ring.bufferedMs());assertEquals(1,ring.peakBufferedMs())
+    }
+
+    @Test fun outputSpscConcurrencyPreservesSequence() {
+        // 只验证并发下的可见性/顺序：消费前先等够整块，避免触发欠载淡入（淡入会按设计
+        // 缩放样本幅度，不能再用"逐样本精确相等"去断言）。
+        val ring=OutputSpscRing(capacitySamples=4096,fadeSamples=32);val count=200_000
+        val error=AtomicReference<Throwable?>(null)
+        val producer=Thread {
+            try {var i=0;while(i<count){val n=minOf(128,count-i);val a=FloatArray(n){(i+it).toFloat()};i+=ring.write(a);if(n==0)Thread.yield()}}
+            catch(t:Throwable){error.set(t)}
+        }
+        val consumer=Thread {
+            try {var expected=0;val a=FloatArray(173)
+                while(expected<count){
+                    val want=minOf(a.size,count-expected)
+                    if(ring.bufferedSamples()<want){Thread.yield();continue}
+                    val n=ring.read(a,0,want)
+                    for(i in 0 until n){if(a[i]!=expected.toFloat())throw AssertionError("sequence $expected got ${a[i]}");expected++}
+                }}
+            catch(t:Throwable){error.set(t)}
+        }
+        producer.start();consumer.start();producer.join(15_000);consumer.join(15_000)
+        assertFalse(producer.isAlive);assertFalse(consumer.isAlive);assertNull(error.get())
+        assertEquals(0L,ring.underrunCount())
+    }
+
+    @Test fun defaultTripleThreadSwitchIsOffAndSingleModeSnapshotIsZero() {
+        val source=File("src/main/java/com/rvc/app/AppAudioPreview.kt").let { if(it.exists())it else File("android/app/src/main/java/com/rvc/app/AppAudioPreview.kt") }.readText()
+        assertTrue(Regex("@Volatile\\s+var useTripleThreading: Boolean = false").containsMatchIn(source))
+        val metrics=AppAudioPreview.threadingMetricsSnapshot()
+        assertEquals("single",metrics.threadingMode);assertEquals(0L,metrics.inputOverruns)
+        assertEquals(0,metrics.outRingPeakMs)
+    }
+}

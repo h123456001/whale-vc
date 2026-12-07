@@ -90,6 +90,28 @@ class StatusSnapshotAndNoticeSafetyTest {
     }
 
     @Test
+    fun `stopped json carries all nine threading fields and keeps legacy fields`() {
+        val json = JSONObject(StatusSnapshot.stoppedJson("停机", now = 7L, threadingMode = "single"))
+        // 9 个新字段必须存在且为停机终态值。
+        assertEquals("single", json.getString("threading_mode"))
+        assertEquals(0L, json.getLong("input_overruns"))
+        assertEquals(0L, json.getLong("input_dropped_slots"))
+        assertEquals(0L, json.getLong("output_overruns"))
+        assertEquals(0L, json.getLong("output_underruns"))
+        assertEquals(0, json.getInt("in_ring_ms"))
+        assertEquals(0, json.getInt("out_ring_ms"))
+        assertEquals(0, json.getInt("in_ring_peak_ms"))
+        assertEquals(0, json.getInt("out_ring_peak_ms"))
+        // 已有字段名与类型保持 100% 向后兼容。
+        for (key in listOf("ts","engineRunning","halActive","injectRunning","injectError","engineProduced",
+            "injectWritten","engineRate","injectRate","engineInfo","mode","feat","ctxOk","ctxSrc",
+            "injectTargets","captureSource","rootType","notice")) {
+            assertTrue("缺少既有字段 $key", json.has(key))
+        }
+        assertEquals(false, json.getBoolean("engineRunning"))
+    }
+
+    @Test
     fun `writeStopped into an unwritable parent fails gracefully`() {
         // 指向一个「文件」当父目录：写入必然失败，函数必须返回 false 而不是抛异常。
         val dir = tempDir("badparent")

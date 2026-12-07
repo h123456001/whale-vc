@@ -99,6 +99,7 @@ fun GlassSettingsScreen(
     val audioErr by vm.audioErrCount.collectAsStateWithLifecycle()
     val audioErrLast by vm.audioErrLast.collectAsStateWithLifecycle()
     val experimentalAdaptiveGate by vm.experimentalAdaptiveGate.collectAsStateWithLifecycle()
+    val useTripleThreading by vm.useTripleThreading.collectAsStateWithLifecycle()
     val blockSecHalf by vm.blockSecSetting.collectAsStateWithLifecycle()
     val experimentalIndex by vm.experimentalIndex.collectAsStateWithLifecycle()
     // 【A3】无 journal 的孤立共享件备份：为空时整块不渲染，正常用户 0 视觉噪音。
@@ -486,6 +487,13 @@ fun GlassSettingsScreen(
                                 subtitle = "4 万帧独立分片检索，默认关闭",
                                 checked = experimentalIndex,
                                 onCheckedChange = { vm.setExperimentalIndex(it) },
+                            )
+                            // 【v0.6.0 阶段 2】三线程 + 双 SPSC RingBuffer 管线（默认关）
+                            SettingsSwitchRow(
+                                title = "三线程音频管线（实验，默认关）",
+                                subtitle = "采集/推理/播放分线程 + SPSC 环形缓冲，下次启动生效",
+                                checked = useTripleThreading,
+                                onCheckedChange = { vm.setUseTripleThreading(it) },
                             )
                             // 【OPT-A】块长切换：0.64=原版全块 / 0.32=半块流式
                             SettingsSwitchRow(

@@ -1,0 +1,85 @@
+package com.rvc.app
+
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.PI
+import kotlin.math.cos
+
+/** Pure-JVM single-producer/single-consumer audio rings. */
+class InputSpscRing(
+    val slotCount: Int = 64,
+    val slotSamples: Int = 960,
+    val dropBatchSlots: Int = 11,
+) {
+    private val slots: Array<FloatArray>
+    private val lengths: IntArray
+    private val writeIndex = AtomicLong(0)
+    private val readIndex = AtomicLong(0)
+    private val overruns = AtomicLong(0)
+    private val dropped = AtomicLong(0)
+    private val peak = AtomicLong(0)
+    init { require(slotCount>1&&slotSamples>0&&dropBatchSlots>0);slots=Array(slotCount){FloatArray(slotSamples)};lengths=IntArray(slotCount) }
+    fun offer(src:FloatArray,len:Int=src.size):Boolean = offer(src,0,len)
+    fun offer(src:FloatArray,offset:Int,len:Int):Boolean {
+        require(offset>=0&&len in 0..slotSamples&&offset+len<=src.size)
+        val w=writeIndex.get();val r=readIndex.get();val used=(w-r).coerceAtLeast(0L)
+        if(used>=slotCount){overruns.incrementAndGet();return false}
+        val slot=(w%slotCount).toInt();if(len>0)System.arraycopy(src,offset,slots[slot],0,len);lengths[slot]=len
+        writeIndex.lazySet(w+1);updatePeak(used+1);return true
+    }
+    fun poll(dst:FloatArray):Int {
+        val r=readIndex.get();if(r>=writeIndex.get())return 0
+        val slot=(r%slotCount).toInt();val n=minOf(lengths[slot],dst.size)
+        if(n>0)System.arraycopy(slots[slot],0,dst,0,n)
+        readIndex.lazySet(r+1);return n
+    }
+    /** Consumer-only: producer never mutates readIndex, preserving strict SPSC ownership. */
+    fun skipOldest(count:Int=dropBatchSlots):Int {
+        require(count>=0);val r=readIndex.get();val available=(writeIndex.get()-r).coerceAtLeast(0L).toInt()
+        val n=minOf(count,available);if(n>0){readIndex.lazySet(r+n);dropped.addAndGet(n.toLong())};return n
+    }
+    fun bufferedSlots():Int=(writeIndex.get()-readIndex.get()).coerceAtLeast(0L).toInt().coerceAtMost(slotCount)
+    fun bufferedMs(sampleRate:Int=48_000):Int=(bufferedSlots().toLong()*slotSamples*1000/sampleRate).toInt()
+    fun peakBufferedMs(sampleRate:Int=48_000):Int=(peak.get()*slotSamples*1000/sampleRate).toInt()
+    fun overrunCount():Long=overruns.get()
+    fun droppedSlots():Long=dropped.get()
+    private fun updatePeak(v:Long){while(true){val old=peak.get();if(v<=old||peak.compareAndSet(old,v))return}}
+}
+
+/** Producer is inference; playback is the sole consumer. */
+class OutputSpscRing(val capacitySamples:Int=65_536,val fadeSamples:Int=400) {
+    private val data:FloatArray
+    private val writeIndex=AtomicLong(0);private val readIndex=AtomicLong(0)
+    private val overruns=AtomicLong(0);private val underruns=AtomicLong(0);private val peak=AtomicLong(0)
+    private var lastSample=0f;private var needsFadeIn=false
+    init{require(capacitySamples>1&&fadeSamples>0);data=FloatArray(capacitySamples)}
+    fun write(src:FloatArray,offset:Int=0,len:Int=src.size):Int {
+        require(offset>=0&&len>=0&&offset+len<=src.size)
+        val w=writeIndex.get();val r=readIndex.get();val used=(w-r).coerceAtLeast(0L).toInt().coerceAtMost(capacitySamples)
+        val n=minOf(len,capacitySamples-used);if(n<len)overruns.addAndGet((len-n).toLong())
+        for(i in 0 until n)data[((w+i)%capacitySamples).toInt()]=src[offset+i]
+        if(n>0)writeIndex.lazySet(w+n);updatePeak(used+n);return n
+    }
+    fun read(dst:FloatArray,offset:Int=0,len:Int=dst.size):Int {
+        require(offset>=0&&len>=0&&offset+len<=dst.size);if(len==0)return 0
+        val r=readIndex.get();val available=(writeIndex.get()-r).coerceAtLeast(0L).toInt().coerceAtMost(capacitySamples);val take=minOf(available,len)
+        if(take>0){val f=if(needsFadeIn)minOf(fadeSamples,take)else 0
+            for(i in 0 until take){val v=data[((r+i)%capacitySamples).toInt()];dst[offset+i]=if(i<f)v*cosineIn(i,f)else v}
+            lastSample=dst[offset+take-1];readIndex.lazySet(r+take);needsFadeIn=false}
+        if(take<len){underruns.incrementAndGet();val missing=len-take;val f=minOf(fadeSamples,missing)
+            for(i in 0 until missing){val g=if(i<f)(.5*(1+cos(PI*(i+1.0)/f))).toFloat()else 0f;dst[offset+take+i]=lastSample*g}
+            lastSample=if(missing>=fadeSamples)0f else dst[offset+len-1];needsFadeIn=true}
+        return take
+    }
+    fun bufferedSamples():Int=(writeIndex.get()-readIndex.get()).coerceAtLeast(0L).toInt().coerceAtMost(capacitySamples)
+    fun bufferedMs(sampleRate:Int=40_000):Int=(bufferedSamples().toLong()*1000/sampleRate).toInt()
+    fun peakBufferedMs(sampleRate:Int=40_000):Int=(peak.get()*1000/sampleRate).toInt()
+    fun overrunCount():Long=overruns.get();fun underrunCount():Long=underruns.get()
+    private fun cosineIn(i:Int,n:Int)=(.5*(1-cos(PI*i/n))).toFloat()
+    private fun updatePeak(v:Int){while(true){val old=peak.get();if(v<=old||peak.compareAndSet(old,v.toLong()))return}}
+}
+
+data class ThreadingMetricsSnapshot(
+    val threadingMode:String="single",val inputOverruns:Long=0,val inputDroppedSlots:Long=0,
+    val outputOverruns:Long=0,val outputUnderruns:Long=0,val inRingMs:Int=0,val outRingMs:Int=0,
+    val inRingPeakMs:Int=0,val outRingPeakMs:Int=0,
+)
