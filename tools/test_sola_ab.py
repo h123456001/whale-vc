@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import sys, unittest
+import json, sys, tempfile, unittest, wave
 from pathlib import Path
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -38,6 +38,44 @@ class SolaTests(unittest.TestCase):
         self.assertTrue(np.array_equal(tails[3],voiced[hop:hop+fade]))
     def test_psola_explicitly_not_implemented(self):
         with self.assertRaises(NotImplementedError): s.sola_search(np.ones(10),np.ones(10),4,2,psola=True)
+    def test_replay_terminal_delta_480_clips_marked_sample_beyond_valid_endpoint(self):
+        hop,fade,search=21600,3400,480
+        rng=np.random.default_rng(1701)
+        # Two gen_ola blocks. The last block's overlap head is an exact copy
+        # of the previous raw overlap at candidate S=480; an adversarial 0.8
+        # marker is planted at block sample 25,200, outside hop+fade=25,000.
+        ref=rng.normal(0,.08,fade).astype(np.float32)
+        first=np.zeros(25600,np.float32); first[hop:hop+fade]=ref
+        second=rng.normal(0,.04,25600).astype(np.float32)
+        second[search:search+fade]=ref
+        second[25200]=.8
+        with tempfile.TemporaryDirectory() as td:
+            src=Path(td)/'gen_ola.f32.wav';out=Path(td)/'out'
+            s._wav_write(src,np.concatenate((first,second)))
+            args=type('Args',(),{'input':str(src),'out_dir':str(out),'fade_ms':85.0,
+                'search_ms':12.0,'corr_floor':.30,'silence_rms':1e-4})()
+            flush_targets=[];original_flush=s.SolaJoiner.flush
+            def capture_flush(joiner,timeline_end=None):
+                flush_targets.append(timeline_end)
+                return original_flush(joiner,timeline_end)
+            s.SolaJoiner.flush=capture_flush
+            try: result=s.run_replay(args)
+            finally: s.SolaJoiner.flush=original_flush
+            join=json.loads((out/'join_stats.json').read_text())
+            params=json.loads((out/'sola_params.json').read_text())
+            self.assertEqual(join['boundaries'][-1]['sola_offset'],480,join['boundaries'])
+            self.assertEqual(join['boundaries'][-1]['join_kind'],'sola')
+            self.assertEqual(params['nominal_timeline_end'],46600)
+            self.assertEqual(params['effective_timeline_end'],46120)
+            self.assertEqual(params['final_sola_offset'],480)
+            self.assertEqual(flush_targets,[46120])
+            for name in ('fixed.wav','sola.wav'):
+                sr,a=s._wav_read(out/name)
+                self.assertEqual(sr,40000);self.assertEqual(len(a),46120)
+                self.assertFalse(np.any(np.abs(a[46120:])>0))
+                self.assertFalse(np.any(np.isclose(a,0.8,atol=1e-5)))
+            self.assertEqual(result['join_stats']['n'],2)
+
     def test_oracle_self_test_and_fixed_ola_equivalence(self):
         s._self_test()
     def test_complementary_windows_two_presets(self):

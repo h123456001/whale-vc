@@ -211,8 +211,9 @@ def _self_test():
     b1=rng_oracle.normal(0,.1,25600).astype(np.float32); b1[:4000]=b0[21600:25600]
     ola_fixed_raw,_,_=_run_native_ola(oracle,[b0,b1],21600,17280,4000,0,False,native_fade=4000)
     ola_sola_raw,join_records,_=_run_native_ola(oracle,[b0,b1],21600,17280,4000,0,True,window_kind='onnx_cos')
-    ola_fixed,_=_postprocess_stream(oracle,ola_fixed_raw,len(ola_fixed_raw))
-    ola_sola,_=_postprocess_stream(oracle,ola_sola_raw,len(ola_sola_raw))
+    # _run_native_ola already applies the complete production post chain + flush.
+    # Compare those final arrays directly; a second processor pass is not valid.
+    ola_fixed=ola_fixed_raw; ola_sola=ola_sola_raw
     assert len(ola_fixed)==len(ola_sola)
     diff=float(np.max(np.abs(ola_fixed-ola_sola))) if len(ola_fixed) else float('inf')
     corr_oracle=float(np.corrcoef(ola_fixed,ola_sola)[0,1]) if len(ola_fixed)>1 else 0.0
@@ -397,16 +398,15 @@ def run_replay(args):
         chunks.append(out_block)
         d,c,_=joiner.last_join
         stats.append({'blk':i,'sola_offset':d,'max_offset':search,'correlation':c,'crossfade_len':fade,'join_kind':kind})
-    # A nonzero final alignment consumes that many terminal raw samples.
-    # Keep the final valid endpoint at captured_end - delta; never pad zeros.
-    residual=joiner.flush(timeline_end)
+    # SOLA consumes final_delta source samples while aligning the terminal block.
+    final_delta=int(stats[-1]['sola_offset']) if stats else 0
+    sola_timeline_end=max(0,timeline_end-final_delta)
+    residual=joiner.flush(sola_timeline_end)
     if len(residual):chunks.append(residual)
     sola_global=np.concatenate(chunks) if chunks else np.zeros(0,np.float32)
-    # A nonzero final alignment consumes corresponding raw terminal samples.
-    # Use the actual non-padded SOLA endpoint for both A/B WAVs.
-    effective_timeline=min(timeline_end,len(sola_global))
-    sola_final,sola_stages=_postprocess_stream(mod,sola_global,effective_timeline)
-    effective_timeline=min(effective_timeline,len(sola_final),len(fixed))
+    sola_global=sola_global[:sola_timeline_end]
+    sola_final,sola_stages=_postprocess_stream(mod,sola_global,sola_timeline_end)
+    effective_timeline=min(sola_timeline_end,len(sola_final),len(fixed))
     fixed=fixed[:effective_timeline]; sola=sola_final[:effective_timeline]
     mod.XF_OUT=4000
     out=Path(args.out_dir); out.mkdir(parents=True,exist_ok=True)
@@ -417,7 +417,7 @@ def run_replay(args):
                     'p10_correlation':float(np.percentile(active,10)) if active else None,
                     'min_correlation':float(np.min(active)) if active else None}
     summary={'n':len(stats),'join_kind_counts':kinds,'active_summary':active_summary}
-    (out/'sola_params.json').write_text(json.dumps({'sample_rate':OUT_SR,'fade_ms':args.fade_ms,'fade_len':fade,'search_ms':args.search_ms,'search_len':search,'mode':'replay','input':str(args.input),'onnx_role_path':str(p),'block_samples':25600,'hop_out':hop_out,'implementation':'fixed arm uses native onnx_role._add_block/_emit_final; SOLA arm equal-hop joiner with same post chain'},indent=2))
+    (out/'sola_params.json').write_text(json.dumps({'sample_rate':OUT_SR,'fade_ms':args.fade_ms,'fade_len':fade,'search_ms':args.search_ms,'search_len':search,'mode':'replay','input':str(args.input),'onnx_role_path':str(p),'block_samples':25600,'hop_out':hop_out,'nominal_timeline_end':timeline_end,'effective_timeline_end':effective_timeline,'final_sola_offset':final_delta,'implementation':'fixed arm uses native onnx_role._add_block/_emit_final; SOLA arm equal-hop joiner with same post chain'},indent=2))
     (out/'join_stats.json').write_text(json.dumps({'boundaries':stats,'summary':summary},indent=2))
     seams=[k*hop_out for k in range(1,len(captured)) if k*hop_out<effective_timeline]
     seam_metrics={'global_ola':{'fixed':_seam_metrics(fixed_stages.get('global_ola',fixed)),'sola':_seam_metrics(sola_stages['global_ola'])},
@@ -455,20 +455,24 @@ def run_full(args):
     for i,b in enumerate(blocks):
         y,kind=joiner.push(b,final=(i==len(blocks)-1));pieces.append(y)
         d,c,k=joiner.last_join;records.append({'blk':i,'sola_offset':d,'max_offset':search,'correlation':c,'crossfade_len':fade,'join_kind':kind})
-    residual=joiner.flush(timeline_end)
+    final_delta=int(records[-1]['sola_offset']) if records else 0
+    sola_timeline_end=max(0,timeline_end-final_delta)
+    residual=joiner.flush(sola_timeline_end)
     if len(residual):pieces.append(residual)
     raw_sola=np.concatenate(pieces) if pieces else np.zeros(0,np.float32)
-    sola,sola_stages=_postprocess_stream(mod,raw_sola,timeline_end)
-    fixed=fixed[:timeline_end];sola=sola[:timeline_end]
+    raw_sola=raw_sola[:sola_timeline_end]
+    sola,sola_stages=_postprocess_stream(mod,raw_sola,sola_timeline_end)
+    effective_timeline=min(sola_timeline_end,len(sola),len(fixed))
+    fixed=fixed[:effective_timeline];sola=sola[:effective_timeline]
     out=Path(args.out_dir);out.mkdir(parents=True,exist_ok=True);_wav_write(out/'fixed.wav',fixed);_wav_write(out/'sola.wav',sola)
     kinds={k:sum(1 for r in records if r['join_kind']==k) for k in ('sola','silence','low-correlation','first')}
     corr=[r['correlation'] for r in records if r['join_kind'] in ('sola','low-correlation')]
     active={'n':len(corr),'mean_correlation':float(np.mean(corr)) if corr else None,
             'p10_correlation':float(np.percentile(corr,10)) if corr else None,
             'min_correlation':float(np.min(corr)) if corr else None}
-    (out/'sola_params.json').write_text(json.dumps({'mode':'full','sample_rate':OUT_SR,'fade_ms':args.fade_ms,'fade_len':fade,'search_ms':args.search_ms,'search_len':search,'model_dir':args.model_dir,'native_lib_dir':args.native_lib_dir,'use_qnn':False,'onnx_role_path':str(p)},indent=2))
+    (out/'sola_params.json').write_text(json.dumps({'mode':'full','sample_rate':OUT_SR,'fade_ms':args.fade_ms,'fade_len':fade,'search_ms':args.search_ms,'search_len':search,'nominal_timeline_end':timeline_end,'effective_timeline_end':effective_timeline,'final_sola_offset':final_delta,'model_dir':args.model_dir,'native_lib_dir':args.native_lib_dir,'use_qnn':False,'onnx_role_path':str(p)},indent=2))
     (out/'join_stats.json').write_text(json.dumps({'boundaries':records,'summary':{'n':len(records),'join_kind_counts':kinds,'active_summary':active}},indent=2))
-    seams=[k*hop_out for k in range(1,len(blocks))]
+    seams=[k*hop_out for k in range(1,len(blocks)) if k*hop_out<effective_timeline]
     (out/'seam_metrics.json').write_text(json.dumps({'global_ola':{'fixed':_seam_metrics(fixed_stages.get('global_ola',fixed)),'sola':_seam_metrics(sola_stages['global_ola'])},'final':{'fixed':_seam_metrics(fixed_stages.get('final',fixed)),'sola':_seam_metrics(sola)},'local_seams':{'fixed':_seam_window_metrics(fixed,seams),'sola':_seam_window_metrics(sola,seams)}},indent=2))
     (out/'report.md').write_text(f"# SOLA A/B full-chain\n\nInput: `{args.input}`\n\nCPU/ORT full chain; model reset before each arm. No real-device measurements are implied.\n")
     return {'fixed_samples':len(fixed),'sola_samples':len(sola),'joins':len(records)}
