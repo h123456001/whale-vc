@@ -34,10 +34,38 @@ class LatencyProbeTests(unittest.TestCase):
             rec[delay:delay+len(ref)]=distorted
             got=p.stream_delay(ref,rec,sr)
             self.assertLessEqual(abs(got['stream_delay_ms']-expected_ms),2.0,got)
+    def _run_burst_delay(self,gate,count,delay_ms):
+        sr=48000;x,m=speech_bursts(count=count,gate=gate)
+        delay=int(round(delay_ms*sr/1000));y=np.zeros(len(x)+delay,np.float32)
+        y[delay:delay+len(x)]=x*(1+.025*np.tanh(3*x))
+        if gate=='warm':
+            # Add plausible low-level 300ms reverberant tails to emulate
+            # overlapping previous phrase energy in warm-gate operation.
+            tail_n=int(.3*sr)
+            for burst in m['bursts']:
+                end=delay+burst['end_sample'];n=min(tail_n,len(y)-end)
+                if n>0:
+                    envelope=np.exp(-np.arange(n)/(0.12*sr)).astype(np.float32)
+                    y[end:end+n]+=0.06*envelope*np.sin(2*np.pi*330*np.arange(n)/sr).astype(np.float32)
+        return x,y,m
+    def test_warm_942ms_all_eight_phases_no_previous_burst_crosstalk(self):
+        x,y,m=self._run_burst_delay('warm',8,942.0)
+        rows=p.burst_onsets(x,y,48000,m,expected_delay_ms=942.0)
+        self.assertEqual(len(rows),8,rows)
+        for i,r in enumerate(rows):
+            self.assertLessEqual(abs(r['burst_onset_delay_ms']-942.0),2.0,r)
+            if i: self.assertGreater(r['search_lo_sample'],rows[i-1]['search_lo_sample'])
+            if i+1<len(rows): self.assertLess(r['search_hi_sample'],rows[i+1]['search_hi_sample'])
+        self.assertEqual(len(rows),8)
+    def test_cold_1350ms_delay_detected(self):
+        x,y,m=self._run_burst_delay('cold',4,1350.0)
+        rows=p.burst_onsets(x,y,48000,m,expected_delay_ms=1350.0)
+        self.assertEqual(len(rows),4,rows)
+        for r in rows:self.assertGreater(r['burst_onset_delay_ms'],1200);self.assertLessEqual(abs(r['burst_onset_delay_ms']-1350.0),2.0,r)
     def test_burst_onset_known_delay_and_phase_fields(self):
         sr=48000; x,m=speech_bursts(count=4,gate='warm')
         delay=int(round(31.25*sr/1000)); y=np.zeros(len(x)+delay,np.float32); y[delay:delay+len(x)]=x*(1+.03*np.tanh(3*x))
-        rows=p.burst_onsets(x,y,sr,m)
+        rows=p.burst_onsets(x,y,sr,m,expected_delay_ms=31.25)
         self.assertEqual(len(rows),4)
         for r in rows:self.assertLessEqual(abs(r['burst_onset_delay_ms']-31.25),2.0,r)
         result=p.analyze(x,y,sr,m)

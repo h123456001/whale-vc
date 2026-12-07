@@ -51,7 +51,7 @@ jobs:
         run: sh tools/test-verify-args.sh
 
       - name: 安装离线音频工具测试依赖（NumPy）
-        run: python3 -m pip install --disable-pip-version-check numpy
+        run: 'python3 -m pip install --disable-pip-version-check --only-binary=:all: numpy'
 
       - name: v0.6.0 离线 SOLA A/B 与路线 B 延迟探针回归
         run: |

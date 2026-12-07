@@ -8,10 +8,13 @@ import sola_ab as s
 class SolaTests(unittest.TestCase):
     def test_bound_rejects_over_4000(self):
         with self.assertRaises(ValueError): s.sola_search(np.zeros(4100),np.zeros(4001),3400,601)
-    def test_fft_recovers_offsets_zero_37_last(self):
+    def test_zero_search_length_is_single_candidate(self):
+        rng=np.random.default_rng(6); ref=rng.normal(size=2400).astype(np.float32)
+        self.assertEqual(s.sola_search(ref,ref.copy(),2400,0)[0],0)
+    def test_fft_recovers_offsets_zero_37_and_closed_upper_bound(self):
         rng=np.random.default_rng(45); f=3400
         ref=rng.normal(size=f).astype(np.float32)
-        for delta in (0,37,479):
+        for delta in (0,37,480):
             head=np.zeros(f+480,np.float32); head[delta:delta+f]=ref
             got,c,k=s.sola_search(ref,head,f,480)
             self.assertEqual(got,delta); self.assertGreater(c,.999); self.assertEqual(k,'sola')
@@ -20,24 +23,55 @@ class SolaTests(unittest.TestCase):
         self.assertEqual(s.sola_search(ref,np.zeros(f+480),f,480)[2],'silence')
         d,c,k=s.sola_search(ref,np.ones(f+480,np.float32),f,480,corr_floor=.99999)
         self.assertEqual((d,k),(0,'low-correlation'))
-    def test_silence_chunk_clears_tail_in_replay_joiner(self):
-        # State contract exercised by stateful join helper: silence resets previous tail.
-        state=s.SolaJoiner(2400,480)
-        state.push(np.ones(5000,np.float32)); self.assertIsNotNone(state.prev_tail)
-        state.push(np.zeros(5000,np.float32)); self.assertIsNone(state.prev_tail)
-        d,kind=state.push(np.ones(5000,np.float32)); self.assertEqual(kind,'first')
+    def test_equal_hop_geometry_silence_reset_and_time_conservation(self):
+        hop,fade,search=21600,3400,480
+        j=s.SolaJoiner(hop,fade,search)
+        voiced=np.ones(25600,np.float32)*.1;silence=np.zeros(25600,np.float32)
+        outputs=[];kinds=[];tails=[]
+        for block in (voiced,silence,voiced,voiced):
+            out,kind=j.push(block);outputs.append(out);kinds.append(kind);tails.append(None if j.prev_tail is None else j.prev_tail.copy())
+            self.assertEqual(len(out),hop)
+        self.assertEqual(kinds,['first','silence','first','sola'])
+        self.assertIsNone(tails[1]);self.assertIsNotNone(tails[2])
+        self.assertEqual(sum(map(len,outputs)),4*hop)
+        self.assertTrue(np.array_equal(tails[0],voiced[hop:hop+fade]))
+        self.assertTrue(np.array_equal(tails[3],voiced[hop:hop+fade]))
     def test_psola_explicitly_not_implemented(self):
         with self.assertRaises(NotImplementedError): s.sola_search(np.ones(10),np.ones(10),4,2,psola=True)
-    def test_onnx_role_oracle_import_and_sine_self_test(self):
+    def test_oracle_self_test_and_fixed_ola_equivalence(self):
         s._self_test()
-    def test_mutation_contract_restore_silence_tail(self):
-        joiner=s.SolaJoiner(2400,480,silence_rms=1e-4)
-        joiner.push(np.ones(5000,np.float32)); self.assertIsNotNone(joiner.prev_tail)
-        joiner.push(np.zeros(5000,np.float32)); self.assertIsNone(joiner.prev_tail)
     def test_complementary_windows_two_presets(self):
         for f in (3400,2400):
             g=s.crossfade_window(f); self.assertLess(float(np.max(np.abs(g+(1-g)-1))),1e-6)
-    def test_joiner_silence_clear(self):
-        j=s.SolaJoiner(2400,480); j.push(np.ones(4000,np.float32)); j.push(np.zeros(4000,np.float32)); self.assertIsNone(j.prev_tail)
+    def test_nonzero_phase_offsets_37_and_250_keep_hop_and_reduce_seam_jump(self):
+        hop,fade,search=21600,3400,480
+        for offset in (37,250):
+            samples=np.arange(hop,dtype=np.float64)
+            logical=.18*np.sin(2*np.pi*110*samples/40000)+.07*np.sin(2*np.pi*173*samples/40000+.3)
+            ref=logical[:fade].astype(np.float32);continuation=logical[fade:].astype(np.float32)
+            pre=np.zeros(hop,np.float32)
+            b0=np.zeros(25600,np.float32);b0[:hop]=pre;b0[hop:hop+fade]=ref
+            # Place the correct phase at the chosen nonzero offset and a strong
+            # distractor at offset zero so fixed overlap produces a visible click.
+            b1=np.zeros(25600,np.float32);b1[offset:offset+hop]=np.concatenate((ref,continuation));b1[fade]=.8
+            join=s.SolaJoiner(hop,fade,search,corr_floor=.1)
+            fixed0=b0[:hop].copy(); fixed1=np.concatenate((s.crossfade(b0[hop:hop+fade],b1[:fade],fade),b1[fade:hop]))
+            sola0,_=join.push(b0); sola1,kind=join.push(b1)
+            self.assertEqual(len(sola0),hop); self.assertEqual(len(sola1),hop)
+            self.assertEqual(join.last_join[0],offset,(offset,join.last_join))
+            fixed_global=np.concatenate((fixed0,fixed1));sola_global=np.concatenate((sola0,sola1))
+            fixed_final,_=s._postprocess_stream(None,fixed_global,len(fixed_global))
+            sola_final,_=s._postprocess_stream(None,sola_global,len(sola_global))
+            self.assertEqual(len(fixed_final),len(sola_final))
+            # Assess seam windows in final processed waveforms, not raw splice alone.
+            # Compare at the body restart, where fixed OLA leaves the shifted
+            # source phase uncorrected but SOLA's matched copy meets the body.
+            seam=hop+fade
+            metrics_fixed=s._seam_window_metrics(fixed_final,[seam],radius_ms=.05)
+            metrics_sola=s._seam_window_metrics(sola_final,[seam],radius_ms=.05)
+            self.assertLess(metrics_sola['seam_peak_jump'],metrics_fixed['seam_peak_jump'],(offset,metrics_sola,metrics_fixed,kind))
+            self.assertLess(metrics_sola['seam_mean_abs_jump'],metrics_fixed['seam_mean_abs_jump'],(offset,metrics_sola,metrics_fixed,kind))
+            self.assertGreater(abs(sola_final[-1]),.01)
+            self.assertEqual(join.timeline_samples,2*hop)
 
 if __name__=='__main__':unittest.main(verbosity=2)

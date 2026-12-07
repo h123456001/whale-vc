@@ -67,16 +67,42 @@ def _onset(x,sr,search_start,search_end,threshold=.20):
     return lo+int(starts[idx[0]]) if len(idx) else None
 
 
-def burst_onsets(ref,rec,sr,manifest,threshold=.20,search_before_ms=100,search_after_ms=1000):
+def burst_onsets(ref,rec,sr,manifest,threshold=.20,expected_delay_ms=None,
+                 search_before_ms=400,search_after_ms=600):
+    """Measure burst onsets in expected-delay-centered, neighbor-clamped windows."""
+    bursts=manifest.get('bursts',[])
+    refs=[]
+    for b in bursts:
+        r0=int(b['start_sample']);r1=int(b['end_sample'])
+        refs.append(_onset(ref,sr,r0,min(len(ref),r1),threshold))
     rows=[]
-    for b in manifest.get('bursts',[]):
-        r0=int(b['start_sample']); r1=int(b['end_sample'])
-        r_on=_onset(ref,sr,r0,min(len(ref),r1),threshold)
+    for i,b in enumerate(bursts):
+        r_on=refs[i]
         if r_on is None:continue
-        lo=max(0,r0-int(search_before_ms*sr/1000)); hi=min(len(rec),r1+int(search_after_ms*sr/1000))
+        if expected_delay_ms is None:
+            # A conservative architecture-derived prior keeps a standalone call
+            # useful above 942ms while the generous window covers cold/worst cases.
+            center=r_on+int(round(942.0*sr/1000))
+            before=max(search_before_ms,400);after=max(search_after_ms,2500)
+            lo=center-int(before*sr/1000);hi=center+int(after*sr/1000)
+            prev=next((refs[j]+int(round(942.0*sr/1000)) for j in range(i-1,-1,-1) if refs[j] is not None),None)
+            nxt=next((refs[j]+int(round(942.0*sr/1000)) for j in range(i+1,len(refs)) if refs[j] is not None),None)
+            if prev is not None:lo=max(lo,(prev+center)//2+1)
+            if nxt is not None:hi=min(hi,(center+nxt)//2)
+        else:
+            center=r_on+int(round(expected_delay_ms*sr/1000))
+            lo=center-int(search_before_ms*sr/1000);hi=center+int(search_after_ms*sr/1000)
+            prev=next((refs[j]+int(round(expected_delay_ms*sr/1000)) for j in range(i-1,-1,-1) if refs[j] is not None),None)
+            nxt=next((refs[j]+int(round(expected_delay_ms*sr/1000)) for j in range(i+1,len(refs)) if refs[j] is not None),None)
+            if prev is not None:lo=max(lo,(prev+center)//2+1)
+            if nxt is not None:hi=min(hi,(center+nxt)//2)
+        lo=max(0,lo);hi=min(len(rec),hi)
+        if hi<=lo:continue
         c_on=_onset(rec,sr,lo,hi,threshold)
         if c_on is None:continue
-        rows.append({'index':int(b.get('index',len(rows))),'target_block_phase_ms':float(b.get('target_block_phase_ms',b.get('block_phase_ms',0))), 'ref_onset_sample':r_on,'rec_onset_sample':c_on,'burst_onset_delay_ms':(c_on-r_on)*1000/sr})
+        rows.append({'index':int(b.get('index',i)),'target_block_phase_ms':float(b.get('target_block_phase_ms',b.get('block_phase_ms',0))),
+                     'ref_onset_sample':r_on,'rec_onset_sample':c_on,'search_lo_sample':lo,'search_hi_sample':hi,
+                     'expected_delay_ms':expected_delay_ms,'burst_onset_delay_ms':(c_on-r_on)*1000/sr})
     return rows
 
 
@@ -105,7 +131,8 @@ def analyze(ref,rec,sr,manifest=None,mode='stream',threshold=.2):
         e=ess_delay(ref,rec,sr)
         return {'mode':'ess','sample_rate':sr,'ess_bypass_delay_ms':e['ess_delay_ms'],'ess_correlation':e['correlation'],'steady_state_stream_delay_ms':None,'burst_onset_delay_ms':stats([]),'burst_onset_by_phase':{},'burst_onset_details':[],'quality_warnings':([] if e['correlation']>=.5 else ['low ESS correlation'])}
     steady=stream_delay(ref,rec,sr)
-    rows=burst_onsets(ref,rec,sr,manifest,threshold) if manifest else []
+    expected=steady['stream_delay_ms'] if steady['correlation']>=0.3 else None
+    rows=burst_onsets(ref,rec,sr,manifest,threshold,expected_delay_ms=expected) if manifest else []
     phases={}
     for row in rows:
         key=str(int(round(row['target_block_phase_ms'])))
