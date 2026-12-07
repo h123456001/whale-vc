@@ -17,6 +17,23 @@ class AudioRingBuffersTest {
         assertEquals(0,ring.poll(dst));assertEquals(0L,ring.droppedSlots())
     }
 
+    @Test fun inputOfferCopiesRequestedOffsetAndLength() {
+        val ring = InputSpscRing(slotCount = 4, slotSamples = 3)
+        assertTrue(ring.offer(floatArrayOf(10f, 11f, 12f, 13f, 14f), 1, 3))
+        val dst = FloatArray(3)
+        assertEquals(3, ring.poll(dst))
+        assertArrayEquals(floatArrayOf(11f, 12f, 13f), dst, 0f)
+    }
+
+    @Test fun inputOfferRejectsOutOfBoundsSlice() {
+        val ring = InputSpscRing(slotCount = 4, slotSamples = 3)
+        try {
+            ring.offer(floatArrayOf(1f, 2f, 3f), 2, 2)
+            fail("expected bounds validation")
+        } catch (_: IllegalArgumentException) { }
+        assertEquals(0, ring.bufferedSlots())
+    }
+
     @Test fun inputEmptyReadAndFullRejectDoNotCorruptUnreadData() {
         val ring=InputSpscRing()
         val dst=FloatArray(960)

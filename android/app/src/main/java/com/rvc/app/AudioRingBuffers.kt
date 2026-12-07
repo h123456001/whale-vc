@@ -18,11 +18,12 @@ class InputSpscRing(
     private val dropped = AtomicLong(0)
     private val peak = AtomicLong(0)
     init { require(slotCount>1&&slotSamples>0&&dropBatchSlots>0);slots=Array(slotCount){FloatArray(slotSamples)};lengths=IntArray(slotCount) }
-    fun offer(src:FloatArray,len:Int=src.size):Boolean {
-        require(len in 0..slotSamples&&len<=src.size)
+    fun offer(src:FloatArray,len:Int=src.size):Boolean = offer(src,0,len)
+    fun offer(src:FloatArray,offset:Int,len:Int):Boolean {
+        require(offset>=0&&len in 0..slotSamples&&offset+len<=src.size)
         val w=writeIndex.get();val r=readIndex.get();val used=(w-r).coerceAtLeast(0L)
         if(used>=slotCount){overruns.incrementAndGet();return false}
-        val slot=(w%slotCount).toInt();if(len>0)System.arraycopy(src,0,slots[slot],0,len);lengths[slot]=len
+        val slot=(w%slotCount).toInt();if(len>0)System.arraycopy(src,offset,slots[slot],0,len);lengths[slot]=len
         writeIndex.lazySet(w+1);updatePeak(used+1);return true
     }
     fun poll(dst:FloatArray):Int {

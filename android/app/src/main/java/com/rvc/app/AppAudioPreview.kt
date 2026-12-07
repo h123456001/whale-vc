@@ -60,20 +60,9 @@ object AppAudioPreview {
         @Volatile var captureThread: Thread? = null
         @Volatile var playbackThread: Thread? = null
         @Volatile var inferenceThread: Thread? = null
-        @Volatile var captureDone: Boolean = false
-        @Volatile var inferenceDone: Boolean = false
         @Volatile var inputRate = 48_000
         @Volatile var outputRate = 40_000
-        @Volatile var producedSamples = 0L
-        @Volatile var injectedSamples = 0L
-        @Volatile var starveBlocks = 0
-        @Volatile var silentBlocks = 0
-        @Volatile var lastInput = FloatArray(960)
-        @Volatile var lastInputLen = 0
-        val inputSignal = java.util.concurrent.atomic.AtomicLong(0)
-        val outputSignal = java.util.concurrent.atomic.AtomicLong(0)
-        fun wakeInput() { inputSignal.incrementAndGet(); captureThread?.let(java.util.concurrent.locks.LockSupport::unpark) }
-        fun wakeOutput() { outputSignal.incrementAndGet(); playbackThread?.let(java.util.concurrent.locks.LockSupport::unpark) }
+        fun wakeInput() { inferenceThread?.let(java.util.concurrent.locks.LockSupport::unpark) }
         fun snapshot(): ThreadingMetricsSnapshot = ThreadingMetricsSnapshot(
             threadingMode = "triple",
             inputOverruns = input.overrunCount(),
@@ -141,12 +130,17 @@ object AppAudioPreview {
     /** 停掉所有登记在册的 AudioRecord（解阻塞各自的 read）并清表。 */
     private fun reapAllHolders(): Int {
         val all = synchronized(stateLock) {
-            val v = holders.values.mapNotNull { it.rec }
+            val v = holders.values.toList()
             holders.clear()
             v
         }
         var n = 0
-        for (r in all) { if (runCatching { r.stop(); true }.getOrDefault(false)) n++ }
+        for (holder in all) {
+            for (t in listOf(holder.captureThread, holder.playbackThread)) {
+                if (t != null) { t.interrupt(); java.util.concurrent.locks.LockSupport.unpark(t) }
+            }
+            holder.rec?.let { if (runCatching { it.stop(); true }.getOrDefault(false)) n++ }
+        }
         return n
     }
 
@@ -1103,7 +1097,9 @@ object AppAudioPreview {
                     for (t2 in listOf(sess.captureThread, sess.playbackThread)) {
                         if (t2 != null && t2 !== Thread.currentThread()) runCatching { t2.join(1500) }
                     }
-                    activeThreading = null
+                    synchronized(stateLock) {
+                        if (activeThreading === sess) activeThreading = null
+                    }
                 }
                 // ============ 【P0-03】资源释放顺序 ============
                 // 先释放"只属于本线程"的东西（adpf/aec/ns/agc/rnn/rack），
@@ -1210,9 +1206,10 @@ object AppAudioPreview {
         sess.inputRate = INPUT_RATE
         sess.outputRate = OUTPUT_RATE
         val captureBuf = FloatArray(INPUT_BLOCK)
+        val inferBuf = FloatArray(INPUT_BLOCK)
         val pcm16 = ShortArray(INPUT_BLOCK)
         val rnnOut = FloatArray(INPUT_BLOCK + 480)
-        val rackOut = FloatArray(INPUT_BLOCK)
+        val rackOut = FloatArray(INPUT_BLOCK + 480)
         val playBuf = FloatArray(PLAY_BLOCK)
         val STARVE_LIMIT = 250
         val SILENT_LIMIT = 250
@@ -1283,14 +1280,19 @@ object AppAudioPreview {
                             } else rackBad = 0
                         }
                     }
-                    // 生产者只写 writeIndex；满载只记 overrun，绝不改 readIndex。
-                    sess.input.offer(block, nproc)
+                    // RNNoise may return up to INPUT_BLOCK+480 samples. Split into ring-sized
+                    // slots; the consumer alone owns readIndex, and a full-ring chunk is dropped.
+                    var off = 0
+                    while (off < nproc) {
+                        val chunk = minOf(INPUT_BLOCK, nproc - off)
+                        sess.input.offer(block, off, chunk)
+                        off += chunk
+                    }
                     sess.wakeInput()
                 }
             } catch (t: Throwable) {
                 if (!sess.stopping) Log.e(TAG, "capture failed", t)
             } finally {
-                sess.captureDone = true
                 sess.wakeInput()
             }
         }, "rvc-capture")
@@ -1312,8 +1314,12 @@ object AppAudioPreview {
                     // 静音时 track.write 不阻塞 → 必须自己按 20ms 节拍限速，绝不空转烧核。
                     nextTick += PLAY_BLOCK_NANOS
                     val now = SystemClock.elapsedRealtimeNanos()
-                    val wait = nextTick - now
-                    if (wait > 0) java.util.concurrent.locks.LockSupport.parkNanos(wait) else nextTick = now
+                    var wait = nextTick - now
+                    while (!sess.stopping && wait > 0) {
+                        java.util.concurrent.locks.LockSupport.parkNanos(wait)
+                        wait = nextTick - SystemClock.elapsedRealtimeNanos()
+                    }
+                    if (wait <= 0) nextTick = SystemClock.elapsedRealtimeNanos()
                 }
             } catch (t: Throwable) {
                 if (!sess.stopping) Log.e(TAG, "playback failed", t)
@@ -1337,13 +1343,13 @@ object AppAudioPreview {
             while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
                 // 消费侧合法快进：积压 >=32 槽（640ms）时整步进丢 11 槽（220ms）。
                 if (sess.input.bufferedSlots() >= 32) sess.input.skipOldest()
-                val n = sess.input.poll(captureBuf)
+                val n = sess.input.poll(inferBuf)
                 if (n <= 0) {
                     java.util.concurrent.locks.LockSupport.parkNanos(2_000_000L)
                     continue
                 }
                 val bytes = ByteArray(n * 4)
-                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(captureBuf, 0, n)
+                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(inferBuf, 0, n)
                 val tPush0 = SystemClock.elapsedRealtimeNanos()
                 val out = PreviewSession.withPy(sid) {
                     if (useOnnxRole) core.pyOnnxPush(bytes) else core.pyStreamPush(bytes)
@@ -1360,7 +1366,6 @@ object AppAudioPreview {
                     for (v in samples) so += v.toDouble() * v
                     outputLevel = kotlin.math.sqrt(so / samples.size).toFloat()
                     sess.output.write(samples)
-                    sess.wakeOutput()
                 } else {
                     starveBlocks++
                     if (starveBlocks == STARVE_LIMIT && !starvedOut) {
@@ -1377,8 +1382,7 @@ object AppAudioPreview {
         } finally {
             sess.stopping = true
             sess.interruptAndUnpark()
-            sess.captureDone = true
-            sess.inferenceDone = true
+
         }
     }
 
