@@ -38,3 +38,13 @@ model-builder/shared_src/
 
 # 测试产物（每次跑 gate/offline_chain 都会变，不该进版本库）
 out_chain/
+
+# 调试截图与审计截屏（严禁入库，防止误提交私人主屏截图与仓库膨胀）
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+/*_bounds.txt
+/audit_input/
+/verify/*.png
+
