@@ -895,10 +895,16 @@ object VirtualMicEngine {
                         'I'.code.toByte(), 'C'.code.toByte(), 1))
                     sinkStream?.flush()
                 }.onFailure { throw IllegalStateException("VMIC 握手写失败: $it") }
-                currentSink = TcpInjectSink(gen)
-                currentGen = gen
-                currentMode = InjectMode.ROOT
-                registered = true
+                val committed = synchronized(lifecycleCleanupLock) {
+                    if (!life.isOwner(gen)) false else synchronized(this) {
+                        currentSink = TcpInjectSink(gen)
+                        currentGen = gen
+                        currentMode = InjectMode.ROOT
+                        registered = true
+                        true
+                    }
+                }
+                if (!committed) throw IllegalStateException(ERR_SUPERSEDED)
                 diag("helper READY presets=${presetList(targets)} tcp=$port gen=$gen")
                 WhaleVcTileService.requestSync(ctx)
                 ok = true
