@@ -1,0 +1,156 @@
+package com.rvc.app.pthimport
+
+/*
+ * Copyright (C) 2026 Taocrypt (MicMask) — 原始实现见 MicMask。
+ * 本文件移植自 https://github.com/Taocrypt/MicMask
+ * （commit 705e5505a9edf8bf9796493b2a8a914689ae496d，
+ *  原文件 core/src/main/kotlin/micmask/core/MiniZip.kt，86 行），
+ * 改动（M2 报告 §1.2，均有意为之）：
+ *  1. 新增 openStream(name) 分块流式读：边解压边消费，不得整包进内存；
+ *     每次 read 都按当前 pos 显式 seek(pos)，防止多个流共享同一 RandomAccessFile
+ *     时互相串位（大脑 P1 要求）；buf() 的 seek+readFully 同样在 raf 锁内完成。
+ *  2. 边界检查前置：central directory 条目数上限 65,536、单条目解压后大小上限 2 GiB，
+ *     超限直接抛 IllegalArgumentException，不读内容；另加目录过大与目录越界检查。
+ *  3. 上游 entries 是构造时解析的 val、Entry 字段名为 lho；此处按 M2 骨架改为
+ *     entries() 函数（结果惰性缓存，只解析一次）与 Entry.offset 字段，语义不变。
+ * 其余逻辑（EOCD/EOCD64 定位、ZIP64 额外字段、stored/deflate）照搬上游。
+ * 本项目以 GNU General Public License v3.0 发布；本文件同样遵循 GPL-3.0。
+ * 完整许可证见仓库根目录 LICENSE。
+ */
+
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.Inflater
+import java.util.zip.InflaterInputStream
+
+/**
+ * 只读 zip，专为 PyTorch .pth 写。
+ *
+ * 不用 java.util.zip.ZipFile 的原因（照搬上游注释，MiniZip.kt:8-11）：
+ * 安卓 ZipFile 会拒绝 PyTorch 写出的 zip（对齐用额外字段、ZIP64 等），电脑 JDK 却能打开。
+ * 支持 ZIP64、stored（method 0）与 deflate（method 8），其他压缩方式抛错。
+ */
+class MiniZip(private val file: File) : AutoCloseable {
+    private val raf = RandomAccessFile(file, "r")
+
+    companion object {
+        const val MAX_ENTRIES = 65_536
+        /** 单条目解压后大小上限 2 GiB（与 SafeZipInstaller 展开总量上限对齐）。 */
+        const val MAX_ENTRY_BYTES = 2L * 1024 * 1024 * 1024
+    }
+
+    data class Entry(val name: String, val method: Int, val csize: Long, val size: Long, val offset: Long)
+
+    private fun buf(pos: Long, n: Int): ByteBuffer {
+        val a = ByteArray(n)
+        synchronized(raf) { raf.seek(pos); raf.readFully(a) }
+        return ByteBuffer.wrap(a).order(ByteOrder.LITTLE_ENDIAN)
+    }
+
+    private val cachedEntries: List<Entry> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) { parseEntries() }
+
+    fun entries(): List<Entry> = cachedEntries
+
+    private fun parseEntries(): List<Entry> {
+        val len = raf.length()
+        val tail = minOf(len, 65557L).toInt()
+        val t = buf(len - tail, tail)
+        var eocd = -1
+        for (i in tail - 22 downTo 0) if (t.getInt(i) == 0x06054b50) { eocd = i; break }
+        require(eocd >= 0) { "找不到 zip 目录（文件不完整或不是 zip）" }
+        var count = t.getShort(eocd + 10).toLong() and 0xffff
+        var cdSize = t.getInt(eocd + 12).toLong() and 0xffffffffL
+        var cdOff = t.getInt(eocd + 16).toLong() and 0xffffffffL
+        val locPos = eocd - 20
+        if (locPos >= 0 && t.getInt(locPos) == 0x07064b50) {
+            val z = buf(t.getLong(locPos + 8), 56)
+            require(z.getInt(0) == 0x06064b50) { "ZIP64 目录损坏" }
+            count = z.getLong(32); cdSize = z.getLong(40); cdOff = z.getLong(48)
+        }
+        require(count <= MAX_ENTRIES) { "zip 条目数 $count 超过上限 $MAX_ENTRIES" }
+        require(cdSize <= Int.MAX_VALUE) { "zip 目录过大" }
+        require(cdOff >= 0 && cdOff + cdSize <= len) { "zip 目录越界" }
+        val cd = buf(cdOff, cdSize.toInt())
+        val list = ArrayList<Entry>()
+        var p = 0
+        repeat(count.toInt()) {
+            require(cd.getInt(p) == 0x02014b50) { "zip 目录项损坏" }
+            val method = cd.getShort(p + 10).toInt() and 0xffff
+            var cs = cd.getInt(p + 20).toLong() and 0xffffffffL
+            var us = cd.getInt(p + 24).toLong() and 0xffffffffL
+            val nl = cd.getShort(p + 28).toInt() and 0xffff
+            val xl = cd.getShort(p + 30).toInt() and 0xffff
+            val cl = cd.getShort(p + 32).toInt() and 0xffff
+            var lho = cd.getInt(p + 42).toLong() and 0xffffffffL
+            val name = String(ByteArray(nl).also { a -> cd.position(p + 46); cd.get(a) }, Charsets.UTF_8)
+            var x = p + 46 + nl; val xe = x + xl
+            while (x + 4 <= xe) {
+                val id = cd.getShort(x).toInt() and 0xffff; val sz = cd.getShort(x + 2).toInt() and 0xffff
+                if (id == 1) {
+                    var q = x + 4
+                    if (us == 0xffffffffL) { us = cd.getLong(q); q += 8 }
+                    if (cs == 0xffffffffL) { cs = cd.getLong(q); q += 8 }
+                    if (lho == 0xffffffffL) { lho = cd.getLong(q) }
+                }
+                x += 4 + sz
+            }
+            list += Entry(name, method, cs, us, lho)
+            p += 46 + nl + xl + cl
+        }
+        return list
+    }
+
+    fun names(): List<String> = entries().map { it.name }
+
+    fun read(name: String): ByteArray {
+        val e = entries().firstOrNull { it.name == name }
+            ?: throw IllegalArgumentException("zip 内无条目：$name")
+        require(e.size < Int.MAX_VALUE && e.csize < Int.MAX_VALUE) { "条目过大：$name" }
+        require(e.size <= MAX_ENTRY_BYTES) { "条目超过 2 GiB 上限：$name" }
+        return openStream(name).readBytes()
+    }
+
+    private fun dataStart(e: Entry): Long {
+        val h = buf(e.offset, 30)
+        require(h.getInt(0) == 0x04034b50) { "zip 数据头损坏：${e.name}" }
+        return e.offset + 30 + (h.getShort(26).toInt() and 0xffff) + (h.getShort(28).toInt() and 0xffff)
+    }
+
+    fun openStream(name: String): InputStream {
+        val e = entries().firstOrNull { it.name == name }
+            ?: throw IllegalArgumentException("zip 内无条目：$name")
+        require(e.size <= MAX_ENTRY_BYTES) { "条目超过 2 GiB 上限：$name" }
+        val start = dataStart(e)
+        val raw = object : InputStream() {
+            private var pos = start
+            private var remaining = e.csize
+            private val buf = ByteArray(64 * 1024)
+            private val one = ByteArray(1)
+            override fun read(): Int {
+                val r = read(one, 0, 1)
+                return if (r <= 0) -1 else one[0].toInt() and 0xff
+            }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (remaining <= 0) return -1
+                if (len <= 0) return 0
+                val n = minOf(len.toLong(), remaining, buf.size.toLong()).toInt()
+                val r = synchronized(raf) { raf.seek(pos); raf.read(buf, 0, n) }
+                if (r <= 0) return -1
+                pos += r
+                remaining -= r
+                System.arraycopy(buf, 0, b, off, r)
+                return r
+            }
+        }
+        return when (e.method) {
+            0 -> raw
+            8 -> InflaterInputStream(raw, Inflater(true))
+            else -> throw IllegalArgumentException("不支持的压缩方式 method=${e.method}（仅 stored/deflate）")
+        }
+    }
+
+    override fun close() = runCatching { raf.close() }.let { }
+}

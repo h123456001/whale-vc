@@ -1,0 +1,137 @@
+package com.rvc.app.pthimport
+
+/*
+ * Copyright (C) 2026 Taocrypt (MicMask) — 原始实现见 MicMask。
+ * 本文件移植自 https://github.com/Taocrypt/MicMask
+ * （commit 705e5505a9edf8bf9796493b2a8a914689ae496d，
+ *  原文件 app/src/main/kotlin/com/taocrypt/micmask/PthInstall.kt，50 行），
+ * 改动：整角色子目录 roles/<vid>/ 两阶段提交 + SafeZipInstaller.promoteDirectoryTransactionally；
+ * convertOnce 锁内缓存返回 PthImportResult；其余逻辑未改。
+ * 本项目以 GNU General Public License v3.0 发布；本文件同样遵循 GPL-3.0。
+ * 完整许可证见仓库根目录 LICENSE。
+ */
+
+import com.rvc.app.SafeZipInstaller
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONObject
+
+internal object PthInstall {
+    val suffixes = listOf("_stream_qdq.onnx", "_stream_b50_qdq.onnx")
+    private val voiceId = Regex("[\\p{L}\\p{N}_-]+")
+    private const val READY_DIR_NAME = ".pth-ready"
+    private const val MARKER_NAME = "voice"
+    private const val STAGE_PREFIX = ".pth-stage-"
+    private const val MAX_MANIFEST_BYTES = 256 * 1024
+    // Only clear abandoned stages older than a full day: active conversions can outlive a model scan.
+    private const val STALE_STAGE_AGE_MS = 24L * 60 * 60 * 1000
+
+    private val conversion = Any()
+    private val running = ConcurrentHashMap<String, PthImportResult>()
+
+    fun convertOnce(uri: String, name: String, work: () -> PthImportResult?): PthImportResult? {
+        val key = "$uri|$name"
+        synchronized(conversion) {
+            running[key]?.let { cached ->
+                resolveCached(cached)?.let { return it }
+                running.remove(key)
+            }
+            val result = work()
+            if (result != null) running[key] = result
+            return result
+        }
+    }
+
+    fun invalidate(uri: String, name: String) {
+        running.remove("$uri|$name")
+    }
+
+    private fun resolveCached(cached: PthImportResult): PthImportResult? {
+        if (cached.generatorStd.isFile && cached.generatorB50.isFile) return cached
+        val staging = cached.generatorStd.parentFile ?: return null
+        val rolesDir = staging.parentFile ?: return null
+        val roleDir = File(rolesDir, cached.vid)
+        val std = File(roleDir, cached.generatorStd.name)
+        val b50 = File(roleDir, cached.generatorB50.name)
+        if (!std.isFile || !b50.isFile) return null
+        val index = cached.indexBin?.let { File(roleDir, it.name) }?.takeIf { it.isFile }
+        return cached.copy(generatorStd = std, generatorB50 = b50, indexBin = index)
+    }
+
+    @Synchronized
+    fun publish(rolesDir: File, staged: File, vid: String) {
+        require(voiceId.matches(vid)) { "非法音色 id：$vid" }
+        require(staged.isDirectory) { "暂存目录不存在：${staged.name}" }
+        require(staged.canonicalFile.parentFile == rolesDir.canonicalFile) { "暂存目录必须直接位于目标目录内" }
+        require(staged.name.startsWith(STAGE_PREFIX)) { "暂存目录名无效：${staged.name}" }
+        for (suffix in suffixes) {
+            val f = File(staged, vid + suffix)
+            require(f.isFile && f.length() > 0) { "缺少已转换的模型 ${vid + suffix}" }
+        }
+        val manifest = File(staged, "manifest.json")
+        require(manifest.isFile && manifest.length() > 0) { "暂存包缺少 manifest.json" }
+        recover(rolesDir)
+        File(staged, MARKER_NAME).writeText(vid)
+        Files.move(staged.toPath(), File(rolesDir, READY_DIR_NAME).toPath(), ATOMIC_MOVE)
+        recover(rolesDir)
+        runCatching { File(File(rolesDir, vid), MARKER_NAME).delete() }
+    }
+
+    @Synchronized
+    fun recover(rolesDir: File) {
+        val cutoff = System.currentTimeMillis() - STALE_STAGE_AGE_MS
+        rolesDir.listFiles { file -> file.isDirectory && file.name.startsWith(STAGE_PREFIX) }
+            ?.filter { it.lastModified() <= cutoff }
+            ?.forEach { runCatching { it.deleteRecursively() } }
+        val ready = File(rolesDir, READY_DIR_NAME)
+        if (!ready.isDirectory) return
+        val marker = File(ready, MARKER_NAME)
+        val vid = if (marker.isFile) {
+            marker.readText().trim().also { check(voiceId.matches(it)) { "已提交的音色标记无效" } }
+        } else {
+            val fromManifest = runCatching { readManifestModelId(File(ready, "manifest.json")) }.getOrNull()
+            if (fromManifest == null) {
+                if (ready.list()?.isEmpty() == true) {
+                    Files.delete(ready.toPath())
+                    return
+                }
+                throw IllegalStateException("无法识别的已提交导入包：${ready.name}（既无 voice 标记又无合法 manifest.json），请手动处理")
+            }
+            fromManifest
+        }
+        for (suffix in suffixes) {
+            val f = File(ready, vid + suffix)
+            check(f.isFile && f.length() > 0) { "缺少已转换的模型 ${vid + suffix}" }
+        }
+        check(File(ready, "manifest.json").isFile) { "已提交包缺少 manifest.json" }
+        val dest = File(rolesDir, vid)
+        val backup = File(rolesDir, ".backup-$vid-${System.currentTimeMillis()}")
+        SafeZipInstaller.promoteDirectoryTransactionally(staging = ready, destination = dest, backup = backup)
+        runCatching { File(dest, MARKER_NAME).delete() }
+    }
+
+    private fun readManifestModelId(manifestFile: File): String {
+        val bytes = readBounded(manifestFile, MAX_MANIFEST_BYTES)
+        val manifest = JSONObject(bytes.toString(Charsets.UTF_8))
+        return manifest.getString("model_id").also { check(voiceId.matches(it)) { "manifest model_id 无效" } }
+    }
+
+    private fun readBounded(file: File, maxBytes: Int): ByteArray {
+        file.inputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                require(total <= maxBytes) { "文件超过 ${maxBytes / 1024} KiB 上限" }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+    }
+}

@@ -313,9 +313,11 @@ object SharedDownloader {
         expectedSize: Long,
         expectedSha256: String,
         onProgress: (Long, Long?) -> Unit,
+        parts: List<String> = emptyList(),
     ): Boolean {
         require(expectedSize in 1..MAX_DOWNLOAD_BYTES) { "catalog 文件大小无效" }
         require(expectedSha256.matches(Regex("[0-9a-fA-F]{64}"))) { "catalog SHA-256 无效" }
+        if (parts.isNotEmpty()) return downloadParts(parts, dest, expectedSize, expectedSha256, onProgress)
         val part = File(dest.parentFile, dest.name + ".part")
         val meta = File(dest.parentFile, dest.name + ".part-source")
         val safe = validateHttpsSource(source.name, source.url) ?: return false
@@ -389,6 +391,43 @@ object SharedDownloader {
             return false
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun downloadParts(
+        parts: List<String>, dest: File, expectedSize: Long, expectedSha256: String,
+        onProgress: (Long, Long?) -> Unit,
+    ): Boolean {
+        val safeParts = parts.mapIndexed { index, raw ->
+            validateHttpsSource("part-$index", raw) ?: return false
+        }
+        val part = File(dest.parentFile, dest.name + ".part")
+        val meta = File(dest.parentFile, dest.name + ".part-source")
+        part.delete(); meta.delete()
+        dest.parentFile?.mkdirs()
+        var copied = 0L
+        try {
+            FileOutputStream(part, false).use { output ->
+                for (source in safeParts) {
+                    var conn: HttpURLConnection? = null
+                    try {
+                        val opened = openFollowingHttpsRedirects(source.url, "GET")
+                        conn = opened.first
+                        if (conn.responseCode !in 200..299) throw IOException("分片 HTTP ${conn.responseCode}")
+                        copied = conn.inputStream.use { input ->
+                            copyResponseBounded(input, output, copied, expectedSize) { bytes -> onProgress(bytes, expectedSize) }
+                        }
+                    } finally { conn?.disconnect() }
+                }
+            }
+            if (copied != expectedSize || !sha256(part).equals(expectedSha256, ignoreCase = true)) {
+                part.delete(); meta.delete(); return false
+            }
+            return finalizePart(part, meta, dest, expectedSha256)
+        } catch (e: Exception) {
+            part.delete(); meta.delete()
+            Log.e(TAG, "multipart download failed: $e")
+            return false
         }
     }
 }

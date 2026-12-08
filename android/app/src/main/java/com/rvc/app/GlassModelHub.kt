@@ -130,12 +130,17 @@ internal fun buildCloudHubItems(
     if (onlineRoles.isNotEmpty()) {
         val list = onlineRoles.mapIndexed { idx, (entry, file) ->
             val mb = (file.size / (1024L * 1024L)).coerceAtLeast(1L)
-            val author = entry.sourceAuthor?.takeIf { it.isNotBlank() } ?: (entry.license ?: "官方目录")
+            val author = entry.author ?: entry.sourceAuthor?.takeIf { it.isNotBlank() } ?: (entry.license ?: "官方目录")
             ModelHubItem(
                 id = entry.id,
                 name = entry.name,
                 tag = author,
-                meta = "${mb} MB · ${if (entry.id in installedIds) "已安装" else "可下载"}",
+                meta = buildList {
+                    add("${mb} MB")
+                    if (entry.sr > 0) add("${entry.sr / 1000}kHz")
+                    add(if (entry.id in installedIds) "已安装" else "可下载")
+                    if (entry.desc.isNotBlank()) add(entry.desc)
+                }.joinToString(" · "),
                 source = ModelSource.Cloud,
                 accentHex = palette[idx % palette.size],
                 onlineEntry = entry to file,
@@ -636,6 +641,24 @@ internal fun ImportLocalZipCard(onClick: () -> Unit) {
             Text("支持 RVC .zip 角色包，导入后自动加入我的模型", fontSize = 11.5.sp, color = GlassPalette.Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
+        Text("选择文件", fontSize = 12.sp, color = GlassPalette.Primary, fontWeight = FontWeight(600))
+    }
+}
+
+/** 模型广场底部「导入本地 .pth 模型」卡片。 */
+@Composable
+internal fun ImportLocalPthCard(onClick: () -> Unit) {
+    val shape = RoundedCornerShape(GlassPalette.wellRadius().dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(shape).glassWell(shape).clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("＋", Modifier.padding(end = 12.dp), color = GlassPalette.Primary)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("导入本地 .pth 模型", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
+            Text("支持 RVC v1/v2 · f0 · 32k/40k/48k，可同时选同名 .index", fontSize = 11.5.sp, color = GlassPalette.Ink3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         Text("选择文件", fontSize = 12.sp, color = GlassPalette.Primary, fontWeight = FontWeight(600))
     }
 }

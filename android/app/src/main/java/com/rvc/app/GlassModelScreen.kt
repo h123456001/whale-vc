@@ -178,6 +178,29 @@ fun GlassModelScreen(
     val importZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importRole(uri)
     }
+    var pendingPthUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingPthDisplayName by remember { mutableStateOf<String?>(null) }
+    fun pthDisplayName(uri: android.net.Uri): String {
+        val fromProvider = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getString(index) else null
+            }
+        }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        val fallback = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.trim()?.takeIf { it.isNotBlank() }
+        return fromProvider ?: fallback ?: "model.pth"
+    }
+    val importIndexPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { indexUri ->
+        val pthUri = pendingPthUri
+        val displayName = pendingPthDisplayName ?: "model.pth"
+        pendingPthUri = null
+        pendingPthDisplayName = null
+        if (pthUri != null) vm.importPth(pthUri, indexUri, displayName)
+    }
+    val importPthPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        pendingPthUri = uri
+        pendingPthDisplayName = uri?.let(::pthDisplayName)
+    }
     val keyBase = remember { keyVal }
     val rmsBase = remember { rmsVal }
     val idxBase = remember { idxVal }
@@ -195,7 +218,7 @@ fun GlassModelScreen(
             ModelHubItem(
                 id = r.modelId,
                 name = r.name,
-                tag = miss?.let { "缺少模型文件" }
+                tag = if (RoleManager.isStreamQdqRole(r.dir)) "端上直导 · 待原生引擎(M3)启用" else miss?.let { "缺少模型文件" }
                     ?: if (src == ModelSource.BuiltIn) "内置角色 · 48kHz" else "已导入角色",
                 meta = if (r.modelId == currentRoleId) "当前使用中" else r.modelId.removePrefix("disk:"),
                 source = src,
@@ -211,6 +234,30 @@ fun GlassModelScreen(
 
     fun launchZipImport() {
         importZipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+    }
+    fun launchPthImport() = importPthPicker.launch(arrayOf("*/*"))
+
+    pendingPthUri?.let { pthUri ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { pendingPthUri = null; pendingPthDisplayName = null }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(GlassPalette.Surface).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("是否同时关联 .index 特征索引文件？", color = GlassPalette.Ink)
+                Text("索引为可选项；跳过仍会导入 .pth 音色。", color = GlassPalette.Ink3)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("选择 .index（可选）", Modifier.clickable {
+                        importIndexPicker.launch(arrayOf("*/*"))
+                    }.padding(8.dp), color = GlassPalette.Primary)
+                    Text("跳过，直接导入", Modifier.clickable {
+                        val displayName = pendingPthDisplayName ?: pthDisplayName(pthUri)
+                        pendingPthUri = null
+                        pendingPthDisplayName = null
+                        vm.importPth(pthUri, null, displayName)
+                    }.padding(8.dp), color = GlassPalette.Ink)
+                }
+            }
+        }
     }
 
     fun handleCloudDownload(item: ModelHubItem) {
@@ -749,6 +796,7 @@ fun GlassModelScreen(
                 onDownloadCloud = ::handleCloudDownload,
             )
             ImportLocalZipCard(onClick = ::launchZipImport)
+            ImportLocalPthCard(onClick = ::launchPthImport)
         }
             }
         }
