@@ -18,6 +18,7 @@ package com.rvc.app.pthimport
  * 完整许可证见仓库根目录 LICENSE。
  */
 
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
@@ -105,12 +106,32 @@ class MiniZip(private val file: File) : AutoCloseable {
 
     fun names(): List<String> = entries().map { it.name }
 
-    fun read(name: String): ByteArray {
+    fun read(name: String): ByteArray = readBounded(name, MAX_ENTRY_BYTES)
+
+    fun readBounded(name: String, maxBytes: Long): ByteArray {
+        require(maxBytes >= 0) { "条目读取上限不能为负数：$name" }
         val e = entries().firstOrNull { it.name == name }
             ?: throw IllegalArgumentException("zip 内无条目：$name")
-        require(e.size < Int.MAX_VALUE && e.csize < Int.MAX_VALUE) { "条目过大：$name" }
-        require(e.size <= MAX_ENTRY_BYTES) { "条目超过 2 GiB 上限：$name" }
-        return openStream(name).readBytes()
+        val limit = minOf(MAX_ENTRY_BYTES, maxBytes)
+        require(e.size >= 0) { "zip 条目声明大小为负数：${e.name}" }
+        require(e.size <= MAX_ENTRY_BYTES) { "条目超过 2 GiB 上限：${e.name}" }
+        require(e.size <= limit) { "zip 条目声明大小超过读取上限：${e.name}" }
+        require(e.size <= Int.MAX_VALUE.toLong() - 8) { "条目过大：${e.name}" }
+        val out = ByteArrayOutputStream(minOf(e.size, 64L * 1024).toInt())
+        var total = 0L
+        openStream(name, maxBytes).use { input ->
+            val chunk = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(chunk)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > limit || total > e.size) throw IllegalArgumentException("zip 条目实际解压大小超过声明或读取上限：${e.name}")
+                out.write(chunk, 0, n)
+            }
+        }
+        require(total == e.size) { "zip 条目实际解压大小与声明不符：${e.name}" }
+        return out.toByteArray()
     }
 
     private fun dataStart(e: Entry): Long {
@@ -119,10 +140,14 @@ class MiniZip(private val file: File) : AutoCloseable {
         return e.offset + 30 + (h.getShort(26).toInt() and 0xffff) + (h.getShort(28).toInt() and 0xffff)
     }
 
-    fun openStream(name: String): InputStream {
+    fun openStream(name: String, maxBytes: Long = MAX_ENTRY_BYTES): InputStream {
+        require(maxBytes >= 0) { "条目读取上限不能为负数：$name" }
         val e = entries().firstOrNull { it.name == name }
             ?: throw IllegalArgumentException("zip 内无条目：$name")
-        require(e.size <= MAX_ENTRY_BYTES) { "条目超过 2 GiB 上限：$name" }
+        val limit = minOf(MAX_ENTRY_BYTES, maxBytes)
+        require(e.size >= 0) { "zip 条目声明大小为负数：${e.name}" }
+        require(e.size <= MAX_ENTRY_BYTES) { "条目超过 2 GiB 上限：${e.name}" }
+        require(e.size <= limit) { "zip 条目声明大小超过读取上限：${e.name}" }
         val start = dataStart(e)
         val raw = object : InputStream() {
             private var pos = start
@@ -145,10 +170,37 @@ class MiniZip(private val file: File) : AutoCloseable {
                 return r
             }
         }
-        return when (e.method) {
+        val decoded = when (e.method) {
             0 -> raw
             8 -> InflaterInputStream(raw, Inflater(true))
             else -> throw IllegalArgumentException("不支持的压缩方式 method=${e.method}（仅 stored/deflate）")
+        }
+        return object : InputStream() {
+            private var actualBytes = 0L
+            private var eof = false
+            private val one = ByteArray(1)
+            private fun reachedEof() {
+                eof = true
+                if (actualBytes != e.size) throw IllegalArgumentException("zip 条目实际解压大小与声明不符：${e.name}")
+            }
+            override fun read(): Int {
+                val n = read(one, 0, 1)
+                return if (n < 0) -1 else one[0].toInt() and 0xff
+            }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (off < 0 || len < 0 || len > b.size - off) throw IndexOutOfBoundsException()
+                if (len == 0) return 0
+                if (eof) return -1
+                val cap = minOf(e.size, limit)
+                val remainingCap = cap - actualBytes
+                val ask = minOf(len.toLong(), remainingCap + 1L).toInt()
+                val n = decoded.read(b, off, ask)
+                if (n < 0) { reachedEof(); return -1 }
+                if (n.toLong() > remainingCap) throw IllegalArgumentException("zip 条目实际解压大小超过声明或读取上限：${e.name}")
+                actualBytes += n
+                return n
+            }
+            override fun close() = decoded.close()
         }
     }
 

@@ -23,6 +23,62 @@ class IndexConvertTest {
             assertEquals("ATRIIDX1", String(out.readBytes(), 0, 8, Charsets.US_ASCII)); assertEquals(204L, out.length())
         } finally { out.delete() }
     }
+    @Test fun oversizedNlistAndQnAreRejectedBeforeCentroidAllocationForFileAndStream() {
+        val bytes = iwFl(d = 768, nlist = 1).copyOf(98).also { b ->
+            val le = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+            le.putLong(37, 200_000L)
+            le.putInt(57, 768)
+            le.putLong(90, 153_600_000L)
+        }
+        val out = File.createTempFile("atriidx-hostile", ".bin")
+        val input = File.createTempFile("atriidx-hostile-in", ".index")
+        try {
+            input.writeBytes(bytes)
+            val fileError = assertThrows(IllegalArgumentException::class.java) {
+                FaissImport.convert(input, out, maxBytes = 64L * 1024 * 1024)
+            }
+            assertTrue(fileError.message!!.contains("聚类中心超过"))
+            val streamError = assertThrows(IllegalArgumentException::class.java) {
+                FaissImport.convert(ByteArrayInputStream(bytes), out, maxBytes = 16L * 1024 * 1024)
+            }
+            assertTrue(streamError.message!!.contains("聚类中心超过"))
+        } finally { out.delete(); input.delete() }
+    }
+
+    @Test fun nlistLongThatWouldWrapToSmallIntIsRejected() {
+        val bytes = iwFl().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putLong(37, 0x1_0000_0001L) }
+        val out = File.createTempFile("atriidx-wrap", ".bin")
+        try {
+            val error = assertThrows(IllegalArgumentException::class.java) { FaissImport.convert(ByteArrayInputStream(bytes), out) }
+            assertTrue(error.message!!.contains("nlist"))
+        } finally { out.delete() }
+    }
+
+    @Test fun centroidMemoryBudgetIsCheckedBeforeAllocationAndValidIndexStillConverts() {
+        val out = File.createTempFile("atriidx-budget", ".bin")
+        try {
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                FaissImport.convert(ByteArrayInputStream(iwFl()), out, maxBytes = 64)
+            }
+            assertTrue(error.message!!.contains("内存预算"))
+            val valid = FaissImport.convert(ByteArrayInputStream(iwFl()), out, maxBytes = 1024 * 1024)
+            assertEquals(4, valid.kept)
+        } finally { out.delete() }
+    }
+
+    @Test fun fileLengthPreflightRejectsTruncatedCentroidsBeforeAllocation() {
+        val bytes = iwFl().copyOf(98)
+        val input = File.createTempFile("atriidx-truncated", ".index")
+        val out = File.createTempFile("atriidx-truncated-out", ".bin")
+        try {
+            input.writeBytes(bytes)
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                FaissImport.convert(input, out, maxBytes = 1024 * 1024)
+            }
+            assertTrue(error.message!!.contains("文件截断"))
+        } finally { input.delete(); out.delete() }
+    }
+
     @Test fun nonL2MetricIsRejected() {
         val out = File.createTempFile("atriidx-metric", ".bin")
         try { assertTrue(assertThrows(IllegalArgumentException::class.java) { FaissImport.convert(ByteArrayInputStream(iwFl(metric = 0)), out) }.message!!.contains("L2")) }
