@@ -112,8 +112,7 @@ android {
         }
     }
 
-    // QNN 的 so 需要真实落盘文件(dlopen + ADSP_LIBRARY_PATH 找 skel),
-    // 关闭压缩打包模式(so 仅 ~23MB,无负担)
+    // 启用 jniLibs 压缩打包以显著减小 APK 与 OTA 下载体积（M3 实测 Release 约 18.6 MiB）。
     packaging {
         jniLibs {
             useLegacyPackaging = true

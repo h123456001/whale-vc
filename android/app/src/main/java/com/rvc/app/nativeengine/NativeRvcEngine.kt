@@ -213,6 +213,20 @@ internal class FloatResampler {
  * serial=true 时特征线程等合成线程做完才接下一块（CountDownLatch，MicMask submit 同款）。
  * 引擎内部不碰 AudioRecord/AudioTrack/注入，不开写线程。
  */
+internal fun resolveHubertDim(
+    netGEmb: Int,
+    availableOutputs: Map<String, Int>,
+    hasV1HeadFile: Boolean,
+): Int = when {
+    netGEmb == 256 && hasV1HeadFile -> 256
+    netGEmb == 256 && availableOutputs["feat9"] == 256 -> 256
+    netGEmb == 768 && availableOutputs["feat"] == 768 -> 768
+    else -> throw NativeEngineException(
+        if (netGEmb == 256) "v1 角色需要 HuBERT feat9 256维输出或 hubert-feat9-v1.onnx 特征头"
+        else "生成器 phone 维 $netGEmb 与 HuBERT 可用输出 $availableOutputs 不匹配"
+    )
+}
+
 class NativeRvcEngine(
     private val config: NativeEngineConfig,
     private val filesDir: File,
@@ -384,26 +398,38 @@ class NativeRvcEngine(
         val genFile = role.generatorFor(config.tier)
         try {
             env = OrtEnvironment.getEnvironment()
+            // Load the generator first: its phone input dimension determines RVC v1/v2 feature selection.
+            val genForUse = if (config.phaseLock) PhaseLock.prepare(genFile) ?: genFile else genFile
+            netGOrt = NativeOrtLoad.create(env, genForUse) { sessionOptions(effS) }
+            netGEmb = HubertFeature.embOf(netGOrt!!)
+
             val hubertSession = NativeOrtLoad.create(env, hubertFile) { sessionOptions(effF, true) }
             hubert = hubertSession
-            hubertEmb = HubertFeature.embOf(hubertSession)
-            // v1 角色须 feat9 头文件（见 HubertFeature.kt 末尾的 v1 说明）。
-            if (hubertEmb == 256) {
-                val head = store.resolveHubertV1Head(filesDir)
-                    ?: throw NativeEngineException("v1 角色需要 feat9 头文件（hubert-feat9-v1.onnx），请由 M3b 派生或随模型包提供（U-M3-08）")
-                hubert = NativeOrtLoad.create(env, head) { sessionOptions(effF, true) }
+            val availableOutputs = hubertSession.outputInfo.mapNotNull { (name, node) ->
+                val dims = (node.info as? TensorInfo)?.shape
+                val dimension = dims?.getOrNull(2)?.toInt()
+                if (dimension != null && dimension > 0) name to dimension else null
+            }.toMap()
+            val v1Head = if (netGEmb == 256) store.resolveHubertV1Head(filesDir) else null
+            hubertEmb = resolveHubertDim(netGEmb, availableOutputs, v1Head != null)
+            hubert = hubertSession
+            if (netGEmb == 256 && v1Head != null) {
+                val headSession = NativeOrtLoad.create(env, v1Head) { sessionOptions(effF, true) }
+                val headDim = HubertFeature.embOf(headSession)
+                if (headDim != 256) {
+                    runCatching { headSession.closeOwned() }
+                    runCatching { hubertSession.closeOwned() }
+                    throw NativeEngineException("hubert-feat9-v1.onnx 输出维 $headDim 不等于 v1 要求的 256")
+                }
+                hubert = headSession
                 hubertSession.closeOwned()
+            } else {
+                // v1 can reuse hubert_dyn8's native feat9[1,T,256] output when no separate head exists.
+                hubert = hubertSession
             }
             // 音高会话：要 FCPE 但文件缺失或加载失败时退回 RMVPE 并记警告（MicMask LiveRvc.kt:2201-2228 openF0 同款）。
             f0KindInUse = config.f0Kind
             f0Session = openF0(config.f0Kind, rmvpeFile, store)
-            // 生成器：相位锁定改写（无 l_sin_gen 结构时返回 null，照用原模型）。
-            val genForUse = if (config.phaseLock) PhaseLock.prepare(genFile) ?: genFile else genFile
-            netGOrt = NativeOrtLoad.create(env, genForUse) { sessionOptions(effS) }
-            netGEmb = HubertFeature.embOf(netGOrt!!)
-            if (netGEmb != hubertEmb) {
-                throw NativeEngineException("特征维与生成器不符：HuBERT 输出 $hubertEmb 维，生成器 phone 要求 $netGEmb 维")
-            }
             // 检索索引：失败只记警告并跳过（MicMask LiveRvc.kt:486-489 同款：无索引降级，不阻断变声）。
             index = role.indexBin?.let { file ->
                 runCatching { FaissIvfIndex.load(file, netGEmb) }.onFailure {
@@ -514,8 +540,9 @@ class NativeRvcEngine(
         val win48 = history.snapshot()
         val id = ++blkSeq
         val adv = pcm48.size
-        featExec.execute {
-            var synEnqueued = false
+        try {
+            featExec.execute {
+                var synEnqueued = false
             try {
                 val serialBlock = serial
                 val t0 = System.nanoTime()
@@ -600,6 +627,9 @@ class NativeRvcEngine(
                 // 在此再补一次会 double-finish（NativeBlockOrder.finish 的 check 会抛错）。
                 if (!synEnqueued) emitSilence(block, tAvail)
             }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            runCatching { blockOrder.finish() }
         }
     }
 

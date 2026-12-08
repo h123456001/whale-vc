@@ -45,6 +45,8 @@
 | ONNX Runtime | microsoft/onnxruntime | MIT | `libonnxruntime.so` |
 | LLVM libc++ | LLVM 项目 | Apache-2.0 + LLVM 例外 | `libc++.so` |
 | Android 平台库(AOSP) | Android Open Source Project | Apache-2.0 | libbase / cutils / hardware / hidl / log / utils 等 |
+| Kotlin 标准库 | JetBrains | Apache-2.0 | 随 APK |
+
 ## Qualcomm QNN 运行时（Qualcomm AI Stack License，按需外部下载）
 
 - M3 从 APK 移除了 14 个 Qualcomm QNN 专有 `.so`（HTP、System 与各架构 skel/stub）；另移除 WhaleVC 自有 GPL `libgsv_qnn.so`。Release 包均不应包含这些库。
@@ -58,10 +60,6 @@
 - `rmvpe_q8.onnx`（SHA-256 `ef3d4ffedb4da891b5535c055211d39918fd45839159191e7588c847bbb84129`）：资产归档记录为 RVC 上游 MIT，下载后校验 SHA-256。
 - `fcpe_q8.onnx`（SHA-256 `46c0e81a0d115e068f49df8d957fb29cc19d7e101b23013ce933e190de84f7e6`）：资产归档记录为 CN_ChiTu MIT（LICENSE-FCPE）。
 - `hubert-feat9-v1.onnx`（SHA-256 `8b7b62da634853c0ece834336509aa549070ddec1f9c1a53bceb7008f47cf53c`）：目前无公开下载地址；v1 角色缺失该特征头时给出友好错误并拒绝启动，该权重不随 APK 分发。
-
-| Kotlin 标准库 | JetBrains | Apache-2.0 | 随 APK |
-
-## 端上原版 .pth + .index 直导（M2）
 
 本功能基于以下开源项目（均为 GPL-3.0 或 MIT，见各文件头部的来源标注）：
 

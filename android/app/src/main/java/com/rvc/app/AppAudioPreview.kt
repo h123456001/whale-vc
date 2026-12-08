@@ -690,62 +690,8 @@ object AppAudioPreview {
                 }
                 onStatus("原生 48 kHz 角色试听已启动（${tier.blockMs} ms hop）")
 
-                // ============ 【v0.3.6 关键修复：不再霸占麦克风】 ============
-                // 用户实测症状："这个软件直接抢了我的麦克风，他自己当麦克风了，
-                //   导致我其他软件根本就发不出语音"
-                //
-                // 根因（两条，缺一不可）：
-                //   ① Activity.onStop() 被刻意留空（原本为了"切走不停引擎"），
-                //      所以 App 退到后台后 AudioRecord 仍然 startRecording。
-                //      Android 的 AudioRecord 是**独占**资源，别的 App 抢不到焦点，
-                //      微信/录音机就录不到声音，或被系统静音。
-                //   ② 注入通道是**替换语义**（AudioPolicy LOOP_BACK 替掉原始麦克风），
-                //      一旦注册成功，目标 App 能且只能收到我们写入的 AudioTrack。
-                //      引擎没产出（模型崩/没启动）→ 目标 App 得到**纯静音**。
-                //
-                // 修复原则（按优先级）：
-                //   A. 只在我们真的能供上声音时才持有麦克风。
-                //   B. 引擎持续供不上 → 主动让路（释放麦克风 + 注销注入）。
-                //
-                // starveBlocks：连续多少个 20ms 读取周期引擎没吐出任何样本。
-                // 原先写死 8（按 0.64s/块估算），但主循环每 20ms 读一次，8 次仅 160ms，
-                // 连首个 640ms 块都没攒够就会必现误报。250 × 20ms = 5s 才符合真实失速判据。
-                var starveBlocks = 0
-                val STARVE_LIMIT = 250
-                var starvedOut = false
-
-                // ============ 【v0.4.0 新增：输入失效保护】 ============
-                // 上一版只防「引擎零输出」，漏了一种更坏的情况：
-                //   引擎有输出（因为喂进去的近静音特征它照样能"编"出声音），
-                //   但**麦克风读到的是坏数据** —— 于是 starveBlocks 被不断清零，
-                //   失速保护永远不触发，而目标 App 听到的是模型凭空编的"咿咿呀呀"。
-                // 真机证据（v42，20:13）：
-                //   [gain-k] ①read rms=0.00000~0.008  （正常说话 0.05~0.2）
-                //   engineRate 43027 样本/秒           （引擎很"健康"）
-                //   injectWritten 75s / 96s = 78%      （一直在写）
-                //   自检 6 类全 RMS=0                  （目标 App 收到静音）
-                // 根因是注入策略把本 App 自己的 AudioRecord 也接管了（自举自锁），
-                // 采集端拿到的是自己写进去的内容。策略侧已用 excludeMixRule 修掉，
-                // 这里补一层**运行时熔断**：真机上万一又出现，要立刻告诉用户并让路，
-                // 而不是让用户对着"变声在跑"的界面跟空气说话。
-                //
-                // 判据：注入开着、且连续 N 个 20ms 块都近乎全零（|x| < 1e-4）。
-                // 正常的静音环境底噪也有 1e-4~1e-2，精确到 1e-4 以下只有"数字静音"。
-                var silentBlocks = 0
-                val SILENT_LIMIT = 250          // 250 × 20ms = 5s
-                var silentWarned = false
-                // 【v234】回灌自激检测：外放时引擎输出会被自己的麦克风录回。
-                // 判据（真机实测的自激特征）：连续多块满足
-                //   · rms 恒定在 0.2~0.4（不随说话起伏）
-                //   · 无一帧静音（<1%）
-                //   · 平坦度 > 0.6（宽带，不是人声）
-                // 一旦命中就自动降低播放音量并提示，避免越滚越响。
-                var echoScore = 0
-                var echoWarned = false
-                // 【v233】PCM16 读取缓冲。采集已改为 HAL 原生 PCM16（见上方注释），
-                // 在这里转成 float 再走后续链路 —— 下游（RNNoise/机架/引擎）全部不变。
-                val pcm16 = ShortArray(INPUT_BLOCK)
-
+                // M3 零输出熔断在 runTriplePipeline 按 engineProduced 的单调计数追踪。
+                // 输入全零熔断与回灌检测也在 capture 子线程中实现；这里不保留 Python 单线程死变量。
                 // M3 production path: native inference on the dedicated SPSC pipeline.
                 runTriplePipeline(
                     tripleSession, sid, rec, track, capIsFloat, rnn, rack,
@@ -1056,13 +1002,29 @@ object AppAudioPreview {
         }
         capture.start()
         playback.start()
-        onStatus("三线程音频管线已启动（实验）")
+        onStatus("三线程原生音频管线已启动")
 
         val hop = FloatArray(hopSamples)
         var hopLen = 0
         var nextHopAt = 0L
+        var lastOutputCount = engineProduced
+        var lastOutputAtNs = SystemClock.elapsedRealtimeNanos()
+        var starvationReleased = false
+        val starveTimeoutNs = 5_000_000_000L
         try {
             while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
+                val nowNs = SystemClock.elapsedRealtimeNanos()
+                val producedNow = engineProduced
+                if (producedNow != lastOutputCount) {
+                    lastOutputCount = producedNow
+                    lastOutputAtNs = nowNs
+                    starvationReleased = false
+                } else if (!starvationReleased && nowNs - lastOutputAtNs >= starveTimeoutNs && VirtualMicEngine.isRunning()) {
+                    starvationReleased = true
+                    val reason = "[starve] 原生引擎连续 5s 零输出"
+                    releaseInjectAsync(context, core, reason)
+                    onStatus("$reason —— 已自动关闭注入并恢复原始麦克风。")
+                }
                 if (sess.input.bufferedSlots() >= 32) sess.input.skipOldest()
                 val n = sess.input.poll(inferBuf)
                 if (n <= 0) {
