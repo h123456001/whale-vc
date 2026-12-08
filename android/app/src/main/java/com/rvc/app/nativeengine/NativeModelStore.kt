@@ -4,8 +4,7 @@ package com.rvc.app.nativeengine
  * Copyright (C) 2026 WhaleVC Contributors.
  * 本文件为 WhaleVC M3 新写（查找顺序思想源自 MicMask 的 ModelStore：
  *  显式目录优先，其次应用私有共享目录；MicMask 原文为 ModelStore.kt，本包按 WhaleVC 的 filesDir 布局改写）。
- * 资产来源与 SHA 钉死是产品决策（U-M3-01）：本文件只定义“去哪找”，不规定“从哪下载”，
- *  找不到时拒绝启动并报明确错误，不静默降级、不虚构下载地址。
+ * 资产来源与 SHA 钉死由 NativeBaseModels 的用户主动下载流程管理；查找器只解析文件，不发起网络请求。
  * 本项目以 GNU General Public License v3.0 发布；本文件同样遵循 GPL-3.0。
  * 完整许可证见仓库根目录 LICENSE。
  */
@@ -44,14 +43,18 @@ class NativeModelStore(
         return null
     }
 
-    /** HuBERT / ContentVec 特征模型（hubert.onnx 或 contentvec.onnx）。 */
-    fun resolveHubert(filesDir: File): File? = find(filesDir, "hubert.onnx", "contentvec.onnx")
+    companion object {
+        fun nativeModelsDir(filesDir: File): File = File(filesDir, "native-models")
+    }
+
+    /** HuBERT / ContentVec 特征模型（标准名优先，其次兼容历史别名）。 */
+    fun resolveHubert(filesDir: File): File? = find(filesDir, "hubert.onnx", "hubert_dyn8.onnx", "contentvec.onnx")
 
     /** RMVPE 音高模型。 */
-    fun resolveRmvpe(filesDir: File): File? = find(filesDir, "rmvpe.onnx")
+    fun resolveRmvpe(filesDir: File): File? = find(filesDir, "rmvpe.onnx", "rmvpe_q8.onnx")
 
-    /** FCPE 音高模型（缺失时 openF0 退回 RMVPE，见 §1.13）。 */
-    fun resolveFcpe(filesDir: File): File? = find(filesDir, "fcpe.onnx")
+    /** FCPE 音高模型。 */
+    fun resolveFcpe(filesDir: File): File? = find(filesDir, "fcpe.onnx", "fcpe_q8.onnx")
 
     /** v1 角色用的 feat9 头文件（只读既有文件；派生逻辑不移植，见 §0.8 与 U-M3-08）。 */
     fun resolveHubertV1Head(filesDir: File): File? = find(filesDir, "hubert-feat9-v1.onnx")

@@ -1,4 +1,7 @@
 package com.rvc.app
+import com.rvc.app.nativeengine.NativeBaseModels
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.compose.animation.AnimatedVisibility
@@ -107,11 +110,21 @@ fun GlassSettingsScreen(
     val qnnBusy by vm.qnnBusy.collectAsStateWithLifecycle()
     val qnnEnabled by vm.qnnEnabledSetting.collectAsStateWithLifecycle()
     val qnnConsent by vm.qnnConsentAccepted.collectAsStateWithLifecycle()
+    val baseModelStatus by vm.baseModelStatus.collectAsStateWithLifecycle()
+    val downloading by vm.downloading.collectAsStateWithLifecycle()
+    val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
+    val downloadState by vm.downloadState.collectAsStateWithLifecycle()
+    val importResult by vm.importResult.collectAsStateWithLifecycle()
+    var importingBaseModelKind by remember { mutableStateOf(NativeBaseModels.Kind.HUBERT) }
+    val baseModelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importBaseModel(uri, importingBaseModelKind)
+    }
     var showQnnLicense by remember { mutableStateOf(false) }
     var taps by remember { mutableIntStateOf(0) }
     // 【A3】无 journal 的孤立共享件备份：为空时整块不渲染，正常用户 0 视觉噪音。
     val retainedSummary by vm.retainedSharedSummary.collectAsStateWithLifecycle()
     var confirmPurge by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { vm.refreshBaseModelStatus() }
     LaunchedEffect(halActive) {
         vm.refreshQnnStatus()
         vm.refreshNativePerf()
@@ -256,6 +269,51 @@ fun GlassSettingsScreen(
                         fontSize = 11.sp, fontFamily = FontFamily.Monospace,
                         color = if (nativePerf != null) GlassPalette.Ok else GlassPalette.Ink3,
                     )
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
+                Text("原生引擎基础模型", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
+                Text(
+                    "模型仅在你点击“下载”后联网；也可从本地选择 ONNX 文件导入。HuBERT 为第三方模型，使用前请确认授权。",
+                    fontSize = 11.sp, color = GlassPalette.Ink3,
+                )
+                NativeBaseModels.Kind.entries.forEach { kind ->
+                    val ready = when (kind) {
+                        NativeBaseModels.Kind.HUBERT -> baseModelStatus.hubertReady
+                        NativeBaseModels.Kind.RMVPE -> baseModelStatus.rmvpeReady
+                        NativeBaseModels.Kind.FCPE -> baseModelStatus.fcpeReady
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${kind.title}（${if (kind.required) "必选" else "可选"} · ${(kind.size + 512L * 1024) / (1024 * 1024)} MB · ${kind.licenseLabel}）",
+                                fontSize = 12.sp, color = GlassPalette.Ink, modifier = Modifier.weight(1f),
+                            )
+                            Text(if (ready) "已就绪" else "缺失", fontSize = 11.sp, color = if (ready) GlassPalette.Ok else GlassPalette.Ink3)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                text = if (downloading) "处理中…" else "下载",
+                                onClick = { if (!downloading) vm.downloadBaseModel(kind) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                text = "本地导入",
+                                onClick = {
+                                    if (!downloading) {
+                                        importingBaseModelKind = kind
+                                        baseModelPicker.launch(arrayOf("*/*"))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+                if (downloading) {
+                    LinearProgressIndicator(progress = downloadProgress / 100f, modifier = Modifier.fillMaxWidth())
+                    Text(downloadState ?: "处理中…", fontSize = 11.sp, color = GlassPalette.Ink3)
+                } else if (!importResult.isNullOrBlank()) {
+                    Text(importResult!!, fontSize = 11.sp, color = GlassPalette.Ink3)
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
                 Text("QNN NPU 组件", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))

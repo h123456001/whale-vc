@@ -392,9 +392,9 @@ class NativeRvcEngine(
         role = StreamQdqRole.open(config.roleDir)
         val store = config.modelStore
         val hubertFile = store.resolveHubert(filesDir)
-            ?: throw NativeEngineException("缺少 HuBERT/ContentVec 模型（hubert.onnx 或 contentvec.onnx），请见报告 §0.2 风险 2 与 U-M3-01")
+            ?: throw NativeEngineException("缺少 HuBERT 特征模型（hubert.onnx），请前往「设置 → 原生引擎基础模型」下载或本地导入")
         val rmvpeFile = store.resolveRmvpe(filesDir)
-            ?: throw NativeEngineException("缺少 RMVPE 模型（rmvpe.onnx），请见报告 §0.2 风险 2 与 U-M3-01")
+            ?: throw NativeEngineException("缺少 RMVPE 音高模型（rmvpe.onnx），请前往「设置 → 原生引擎基础模型」下载或本地导入")
         val genFile = role.generatorFor(config.tier)
         try {
             env = OrtEnvironment.getEnvironment()

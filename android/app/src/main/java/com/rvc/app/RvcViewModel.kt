@@ -18,6 +18,8 @@ import com.rvc.app.inject.WhaleShizukuLauncher
 import com.rvc.app.pthimport.IndexConvert
 import com.rvc.app.pthimport.PthConvert
 import com.rvc.app.pthimport.PthInstall
+import com.rvc.app.nativeengine.NativeBaseModels
+import com.rvc.app.nativeengine.NativeModelStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -741,6 +743,73 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     val downloadState: StateFlow<String?> = _downloadState.asStateFlow()
     val downloadProgress: StateFlow<Int> = _downloadProgress.asStateFlow()
     val downloading: StateFlow<Boolean> = _downloading.asStateFlow()
+
+    data class BaseModelStatus(val hubertReady: Boolean, val rmvpeReady: Boolean, val fcpeReady: Boolean)
+
+    private val _baseModelStatus = MutableStateFlow(readBaseModelStatus())
+    val baseModelStatus: StateFlow<BaseModelStatus> = _baseModelStatus.asStateFlow()
+
+    private fun readBaseModelStatus(): BaseModelStatus {
+        val store = NativeModelStore()
+        return BaseModelStatus(
+            hubertReady = store.resolveHubert(core.filesDir) != null,
+            rmvpeReady = store.resolveRmvpe(core.filesDir) != null,
+            fcpeReady = store.resolveFcpe(core.filesDir) != null,
+        )
+    }
+
+    fun refreshBaseModelStatus() {
+        _baseModelStatus.value = readBaseModelStatus()
+    }
+
+    /** 本地 SAF 选择的基础模型，校验后安装到 app 私有 native-models 目录。 */
+    fun importBaseModel(uri: Uri, kind: NativeBaseModels.Kind) {
+        if (_downloading.value) { _importResult.value = "已有下载或导入任务正在进行"; return }
+        _downloading.value = true
+        _downloadProgress.value = 0
+        _downloadState.value = "正在导入 ${kind.title}…"
+        _importResult.value = null
+        viewModelScope.launch {
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    val input = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: throw IllegalArgumentException("无法读取所选文件")
+                    NativeBaseModels.installFromStream(core.filesDir, kind, input).let { "${kind.title} 导入并校验成功" }
+                } catch (e: Throwable) {
+                    "${kind.title} 导入失败：${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+            _downloadState.value = message
+            _importResult.value = message
+            _downloadProgress.value = 100
+            _downloading.value = false
+            refreshBaseModelStatus()
+        }
+    }
+
+    /** 只由设置页“下载”按钮主动调用，不在启动/状态刷新时自动联网。 */
+    fun downloadBaseModel(kind: NativeBaseModels.Kind) {
+        if (_downloading.value) { _importResult.value = "已有下载或导入任务正在进行"; return }
+        _downloading.value = true
+        _downloadProgress.value = 0
+        _downloadState.value = "准备下载 ${kind.title}…"
+        _importResult.value = null
+        viewModelScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                NativeBaseModels.download(core.filesDir, kind) { done, total ->
+                    val pct = if (total != null && total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 0
+                    _downloadProgress.value = pct
+                    _downloadState.value = "${kind.title}：${done / 1048576} MB / ${(total ?: kind.size) / 1048576} MB"
+                }
+            }
+            val message = if (success) "${kind.title} 下载、SHA-256 与 ONNX 校验成功" else "${kind.title} 下载或 ONNX 校验失败，请检查网络后重试或本地导入"
+            _downloadState.value = message
+            _importResult.value = message
+            _downloadProgress.value = if (success) 100 else 0
+            _downloading.value = false
+            refreshBaseModelStatus()
+        }
+    }
 
     /** SAF 导入 shared.zip 后的结果消息。 */
     private val _sharedImportResult = MutableStateFlow<String?>(null)
