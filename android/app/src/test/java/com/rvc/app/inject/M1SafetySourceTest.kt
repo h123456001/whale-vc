@@ -36,6 +36,14 @@ class M1SafetySourceTest {
         assertTrue(service.contains("bytes[4 * i + 2] = bytes[4 * i]"))
     }
 
+    @Test fun livePushUsesBoundedParcelPolicyAndCallerUidGate() {
+        val service = src("com/rvc/app/inject/WhaleInjectorService.kt")
+        assertTrue(service.contains("LivePushParcelPolicy.validPayload(length, data.dataAvail())"))
+        assertTrue(service.contains("LivePushParcelPolicy.allowedCaller(callingUidNow, registeredUid)"))
+        assertTrue(service.contains("val lengthPosition = data.dataPosition()"))
+        assertTrue(service.contains("if (data.dataAvail() < 4)"))
+    }
+
     @Test fun releaseFallbackUsesCachedApplicationContext() {
         val engine = src("com/rvc/app/VirtualMicEngine.kt")
         assertTrue(engine.contains("ctx ?: cachedAppCtx"))

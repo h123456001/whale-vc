@@ -41,6 +41,8 @@ object WhaleShizukuLauncher : BinderPushPort {
     val appToken = android.os.Binder()
 
     @Volatile private var binder: IBinder? = null
+    private val binderLock = Any()
+    private val binderIdentityGate = BinderIdentityGate<IBinder>()
     @Volatile private var selfLaunched = false
     @Volatile private var rootAsShell = true
     @Volatile private var bindAttempt = 0
@@ -274,7 +276,7 @@ object WhaleShizukuLauncher : BinderPushPort {
 
     private val conn: android.content.ServiceConnection = object : android.content.ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            binder = service
+            synchronized(binderLock) { binder = service; binderIdentityGate.publish(service) }
             connWallMs = System.currentTimeMillis(); connElapsed = android.os.SystemClock.elapsedRealtime(); deadNoted = false
             if (service != null) {
                 // 登记 App 主进程 pid 与令牌：App 被清理 / 强停时，注入进程自己注销注入、还原并退出
@@ -289,25 +291,30 @@ object WhaleShizukuLauncher : BinderPushPort {
             todo.forEach { runCatching { it.onReady() } }
         }
         override fun onServiceDisconnected(name: ComponentName?) {
-            binder = null
+            val old = currentBinderToken()
+            synchronized(binderLock) {
+                if (binder === old) { binder = null; binderIdentityGate.claim(old) }
+            }
             noteDisconnect()
         }
     }
 
     /** WhaleShellMain 交回来的 binder，等同 onServiceConnected。 */
     fun onShellBinder(b: IBinder): Boolean {
-        // 不收：WhaleShellBinderProvider 回 null，自启进程（还没注册任何注入）随即退出，不会留下孤儿
-        if (binder?.pingBinder() == true) { Log.w(TAG, "已有注入服务，拒收自启进程的 binder（它会自行退出）"); return false }
+        val accepted = synchronized(binderLock) {
+            if (binder?.pingBinder() == true) false else { binder = b; binderIdentityGate.publish(b); true }
+        }
+        if (!accepted) { Log.w(TAG, "已有注入服务，拒收自启进程的 binder（它会自行退出）"); return false }
         Log.i(TAG, "自启注入进程已交回 binder")
-        runCatching { b.linkToDeath({ main.post { if (binder === b) conn.onServiceDisconnected(null) } }, 0) }
+        runCatching { b.linkToDeath({ main.post { if (currentBinderToken() === b) conn.onServiceDisconnected(null) } }, 0) }
         main.post { conn.onServiceConnected(null, b) }
         return true
     }
 
     /** 切换 Shizuku/ROOT 时调用：断开当前注入服务，下次按新模式重新拉起。 */
     fun resetBackend(ctx: Context) {
-        val b = binder
-        binder = null; staleCleared = false; selfLaunched = false; rootAsShell = true; bindAttempt++
+        val b = synchronized(binderLock) { binder.also { binder = null; binderIdentityGate.publish(null) } }
+        staleCleared = false; selfLaunched = false; rootAsShell = true; bindAttempt++
         failPending("注入后端已切换，当前连接请求取消")
         if (b != null) { expectExit("切换运行模式"); Log.i(TAG, "切换运行模式：断开当前注入服务") }
         Thread { killStaleInjector(ctx) }.start()
@@ -321,6 +328,10 @@ object WhaleShizukuLauncher : BinderPushPort {
      */
     fun <T> call(code: Int, write: (Parcel) -> Unit, read: (Parcel) -> T): T? {
         val b = binder ?: return null
+        return callOn(b, code, write, read)
+    }
+
+    private fun <T> callOn(b: IBinder, code: Int, write: (Parcel) -> Unit, read: (Parcel) -> T): T? {
         val d = Parcel.obtain(); val r = Parcel.obtain()
         return try {
             write(d)
@@ -337,19 +348,25 @@ object WhaleShizukuLauncher : BinderPushPort {
     }
 
     /** ARM：建 AudioPolicy + 注入轨。uids 为空 = 自动识别（按录音源接管）；否则按 uid 精确匹配。返回 null = 成功，否则为错误文案。 */
-    fun arm(uids: IntArray, auto: Boolean, timeoutMs: Long = 60_000L, presets: IntArray = intArrayOf(0, 1, 5, 6, 7, 9, 10)): String? {
-        // 注意：TX_ARM 成功时服务端写 null（err==null）；Parcel.readString() 的 null 与“无应答”
-        // 无法区分，故读侧用 "" 哨兵："" = 成功，非空 = 错误文案，call() 返回 null（binder 为空/事务失败）= 无应答。
-        val err = call(WhaleInjectorService.TX_ARM, {
-            it.writeInt(uids.size); uids.forEach { u -> it.writeInt(u) }
-            it.writeInt(if (auto) 1 else 0); it.writeLong(timeoutMs); it.writeInt(1) // live=1（M1 只支持实时推送）
-            it.writeInt(presets.size); presets.forEach { p -> it.writeInt(p) }
-        }) { r -> r.readString() ?: "" } ?: return "注入服务无应答（可能已断开）"
+    fun arm(
+        uids: IntArray,
+        auto: Boolean,
+        timeoutMs: Long = 60_000L,
+        presets: IntArray = intArrayOf(0, 1, 5, 6, 7, 9, 10),
+        expectedBinder: IBinder? = null,
+    ): String? {
+        // Target a binder captured by the session. Never let an old request ARM a successor binder.
+        val token = expectedBinder ?: return "注入服务无应答（Binder token 缺失）"
+        val err = synchronized(binderLock) {
+            if (binder !== token || !token.isBinderAlive) return "注入服务代际已切换"
+            callOn(token, WhaleInjectorService.TX_ARM, {
+                it.writeInt(uids.size); uids.forEach { u -> it.writeInt(u) }
+                it.writeInt(if (auto) 1 else 0); it.writeLong(timeoutMs); it.writeInt(1)
+                it.writeInt(presets.size); presets.forEach { p -> it.writeInt(p) }
+            }) { r -> r.readString() ?: "" }
+        } ?: return "注入服务无应答（可能已断开）"
         if (err.isEmpty()) return null
-        // 路由权限硬失败：记入 ShellRouteGate，下次直接弹说明、不再启动
-        if (ShellRouteGate.isRoutingErr(err)) {
-            Log.w(TAG, "shell 没有 MODIFY_AUDIO_ROUTING 权限，记入记忆门：$err")
-        }
+        if (ShellRouteGate.isRoutingErr(err)) Log.w(TAG, "shell 没有 MODIFY_AUDIO_ROUTING 权限，记入记忆门：$err")
         return err
     }
 
@@ -358,14 +375,29 @@ object WhaleShizukuLauncher : BinderPushPort {
         ShellRouteGate.remember(store(ctx, ShellRouteGate.PREF), shellRouteKey(ctx))
     }
 
-    /** 停止注入：先让注入进程自清理退出（TX_GUARD EXIT），再清掉所有注入进程（含卡死的）。 */
+    /** Snapshot identity for one start generation; callers must pass it back to [stopIfSameBinder]. */
+    fun currentBinderToken(): IBinder? = synchronized(binderLock) { binderIdentityGate.current() }
+
+    /** Stop only the currently registered Binder if it is still the exact Binder captured by a caller. */
+    fun stopIfSameBinder(ctx: Context, expected: IBinder?): Boolean {
+        if (expected == null) return false
+        val claimed = synchronized(binderLock) {
+            if (binder !== expected || !binderIdentityGate.claim(expected)) false else { binder = null; true }
+        }
+        if (!claimed) return false
+        expectExit("本代 Shizuku 会话停止")
+        runCatching { callOn(expected, WhaleInjectorService.TX_GUARD, { it.writeInt(2); it.writeString("本代 Shizuku 会话停止") }) { } }
+        // Do not sweep by package here: another generation may already be starting a Binder service.
+        return true
+    }
+
+    /** 停止注入：显式用户操作允许关闭当前服务并清扫残留。 */
     fun stop(ctx: Context): String {
-        val b = binder
+        val b = synchronized(binderLock) { binder.also { binder = null; binderIdentityGate.publish(null) } }
         if (b != null) {
             expectExit("用户停止注入")
-            runCatching { call(WhaleInjectorService.TX_GUARD, { it.writeInt(2); it.writeString("用户停止注入") }) { } }
+            runCatching { callOn(b, WhaleInjectorService.TX_GUARD, { it.writeInt(2); it.writeString("用户停止注入") }) { } }
         }
-        binder = null
         return sweepInjectors(ctx, "用户停止注入")
     }
 

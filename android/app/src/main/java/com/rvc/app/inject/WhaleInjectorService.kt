@@ -167,6 +167,15 @@ class WhaleInjectorService : Binder {
 
     private fun transactInner(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         callerUid = callingUidNow
+        if (code == TX_ARM || code == TX_LIVE_PUSH) {
+            val registeredUid = guardAppUid
+            if (!LivePushParcelPolicy.allowedCaller(callingUidNow, registeredUid)) {
+                slog('W', "拒绝越权事务 TX#$code uid=$callingUidNow registeredAppUid=$registeredUid")
+                reply?.writeNoException()
+                if (code == TX_ARM) reply?.writeString("拒绝调用：调用 UID 与已登记 App 不匹配")
+                return true
+            }
+        }
         try {
             when (code) {
                 TX_DESTROY -> { guardExit("Shizuku 销毁用户服务（TX_DESTROY）"); return true }
@@ -219,8 +228,23 @@ class WhaleInjectorService : Binder {
                     return true
                 }
                 TX_LIVE_PUSH -> {
-                    val bytes = data.createByteArray() ?: ByteArray(0)
-                    val k = bytes.size / 2
+                    // Inspect the encoded array length before createByteArray allocates its payload.
+                    if (data.dataAvail() < 4) {
+                        slog('W', "拒绝畸形 TX_LIVE_PUSH：缺少长度前缀")
+                        reply?.writeNoException()
+                        return true
+                    }
+                    val lengthPosition = data.dataPosition()
+                    val length = data.readInt()
+                    data.setDataPosition(lengthPosition)
+                    if (!LivePushParcelPolicy.validPayload(length, data.dataAvail())) {
+                        slog('W', "拒绝畸形 TX_LIVE_PUSH：length=$length avail=${data.dataAvail()}")
+                        reply?.writeNoException()
+                        return true
+                    }
+                    val bytes = ByteArray(length)
+                    data.readByteArray(bytes)
+                    val k = length / 2
                     val tmp = ShortArray(k) { i -> ((bytes[2 * i].toInt() and 0xff) or (bytes[2 * i + 1].toInt() shl 8)).toShort() }
                     outRing.write(tmp, 0, k)
                     reply?.writeNoException()

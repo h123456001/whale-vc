@@ -497,8 +497,9 @@ object VirtualMicEngine {
         val gen = synchronized(lifecycleCleanupLock) {
             val g = life.beginAfterCleanup { stale ->
                 val staleSink = currentSink
+                val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
                 if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
-                cleanupDetached(stale, reason = "startHelper 前置清场")
+                cleanupDetached(stale, reason = "startHelper 前置清场", expectedBinder = staleBinder)
             }
             synchronized(this) {
                 if (life.isOwner(g)) {
@@ -938,8 +939,9 @@ object VirtualMicEngine {
             val gen = synchronized(lifecycleCleanupLock) {
                 val g = life.beginAfterCleanup { stale ->
                     val staleSink = currentSink
+                    val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
                     if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
-                    cleanupDetached(stale, "startShizuku 前置清场")
+                    cleanupDetached(stale, "startShizuku 前置清场", expectedBinder = staleBinder)
                 }
                 synchronized(this) {
                     if (life.isOwner(g)) {
@@ -968,8 +970,10 @@ object VirtualMicEngine {
             WhaleShizukuLauncher.ensureBound(appCtx, onReady = { result.set(null); latch.countDown() }, onFail = { result.set(it); latch.countDown() })
             if (!latch.await(40, java.util.concurrent.TimeUnit.SECONDS)) result.set("注入服务连接超时")
             val bindErr = result.get()
+            val boundToken = if (bindErr == null) WhaleShizukuLauncher.currentBinderToken() else null
             if (bindErr != null) {
                 if (!cleanupHelper(gen, "Shizuku bind 失败")) {
+                    stopBinderIfUnowned(gen, appCtx, boundToken)
                     onState(false, ERR_SUPERSEDED, true)
                     return@Thread
                 }
@@ -977,10 +981,19 @@ object VirtualMicEngine {
                 onState(false, bindErr, false)
                 return@Thread
             }
-            if (!life.isOwner(gen)) { onState(false, "已被更新的启动请求取代", true); return@Thread }
+            if (!life.isOwner(gen)) { onState(false, ERR_SUPERSEDED, true); return@Thread }
+            if (boundToken == null) {
+                if (!cleanupHelper(gen, "Shizuku Binder token 丢失")) {
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
+                lastError = "注入服务连接已断开"
+                onState(false, lastError, false)
+                return@Thread
+            }
             val auto = uids.isEmpty()
             val presets = (targets.ifEmpty { DEFAULT_TARGETS }).map { it.preset }.toIntArray()
-            val armErr = WhaleShizukuLauncher.arm(uids, auto, 60_000L, presets)
+            val armErr = WhaleShizukuLauncher.arm(uids, auto, 60_000L, presets, boundToken)
             if (armErr != null) {
                 if (!cleanupHelper(gen, "Shizuku arm 失败")) {
                     onState(false, ERR_SUPERSEDED, true)
@@ -991,13 +1004,10 @@ object VirtualMicEngine {
                 onState(false, armErr, false)
                 return@Thread
             }
-            if (!life.isOwner(gen)) {
-                WhaleShizukuLauncher.stop(appCtx)
-                onState(false, "已被更新的启动请求取代", true)
-                return@Thread
-            }
+            var ownerAfterArm = false
             val started = synchronized(lifecycleCleanupLock) {
-                if (!life.isOwner(gen)) false
+                ownerAfterArm = life.isOwner(gen)
+                if (!ownerAfterArm) false
                 else synchronized(this) {
                     currentSink = BinderInjectSink(WhaleShizukuLauncher, gen)
                     currentGen = gen
@@ -1008,7 +1018,7 @@ object VirtualMicEngine {
                 }
             }
             if (!started) {
-                WhaleShizukuLauncher.stop(appCtx)
+                stopBinderIfUnowned(gen, appCtx, boundToken)
                 onState(false, ERR_SUPERSEDED, true)
                 return@Thread
             }
@@ -1105,7 +1115,7 @@ object VirtualMicEngine {
      * 置 0，因此此刻没有任何并发者能把清理目标指到自己身上。
      * 这里绝不再读 ownerGen 做判断 —— 那是竞态的入口。
      */
-    private fun cleanupDetached(gen: Int, reason: String = "") {
+    private fun cleanupDetached(gen: Int, reason: String = "", expectedBinder: android.os.IBinder? = null) {
         // 从这里开始才是"当前会话独占"的清理区。
         val wasRegistered = registered
         val streamToFlush = sinkStream
@@ -1115,7 +1125,11 @@ object VirtualMicEngine {
         if (currentGen == gen) { currentSink = null; currentGen = 0; currentMode = InjectMode.NORMAL }
         if (oldSink !is TcpInjectSink) runCatching { oldSink?.release(gen) }
         if (oldMode == InjectMode.SHIZUKU) {
-            (cachedAppCtx)?.let { runCatching { WhaleShizukuLauncher.stop(it) } }
+            val appCtx = cachedAppCtx
+            if (appCtx != null) {
+                if (expectedBinder != null) runCatching { WhaleShizukuLauncher.stopIfSameBinder(appCtx, expectedBinder) }
+                else runCatching { WhaleShizukuLauncher.stop(appCtx) }
+            }
         }
         // 【P1-D】helper 一死，它报告的轨数就失效了。
         // 不重置的话，UI 会拿着上一轮的 "N 条注入轨" 继续显示，
@@ -1225,6 +1239,20 @@ object VirtualMicEngine {
         if (currentSink === sink) { currentSink = null; currentGen = 0; currentMode = InjectMode.NORMAL }
         if (sink !is TcpInjectSink) runCatching { sink?.release(gen) }
         true
+    }
+
+    /** Only stop a captured Binder if nobody owns a successor generation; serialize with new starts. */
+    private fun stopBinderIfUnowned(gen: Int, context: Context, expected: android.os.IBinder?) {
+        synchronized(lifecycleCleanupLock) {
+            if (com.rvc.app.inject.BinderStopPolicy.shouldStopCapturedBinder(
+                    generation = gen,
+                    activeOwner = life.currentOwner,
+                    binderStillSame = expected != null && expected.isBinderAlive,
+                )
+            ) {
+                WhaleShizukuLauncher.stopIfSameBinder(context, expected)
+            }
+        }
     }
 
     fun currentOwnerGen(): Int = life.currentOwner

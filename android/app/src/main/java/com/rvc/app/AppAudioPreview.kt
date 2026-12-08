@@ -57,11 +57,14 @@ object AppAudioPreview {
         val output: OutputSpscRing = OutputSpscRing(),
     ) {
         @Volatile var stopping = false
+        val fatalReported = java.util.concurrent.atomic.AtomicBoolean(false)
         @Volatile var captureThread: Thread? = null
         @Volatile var playbackThread: Thread? = null
         @Volatile var inferenceThread: Thread? = null
         @Volatile var inputRate = 48_000
         @Volatile var outputRate = 40_000
+        @Volatile var captureHandoff: DelayedCloseHandoff? = null
+        @Volatile var playbackHandoff: DelayedCloseHandoff? = null
         fun wakeInput() { inferenceThread?.let(java.util.concurrent.locks.LockSupport::unpark) }
         fun snapshot(): ThreadingMetricsSnapshot = ThreadingMetricsSnapshot(
             threadingMode = "triple",
@@ -123,6 +126,8 @@ object AppAudioPreview {
      * 这些线程都还握着麦克风 + 可能还在 Python 里 —— 必须能全部收敛。
      */
     private val liveWorkers = HashMap<Int, Thread>()
+    /** Triple-mode audio children outlive their parent after a bounded join timeout. Track them too. */
+    private val liveAudioChildren = java.util.IdentityHashMap<Thread, Boolean>()
 
     /** 允许同时残留的旧 worker 上限。超出即拒绝启动（NPU 调用无法被 interrupt 打断）。 */
     private const val MAX_STALE_WORKERS = 3
@@ -362,13 +367,20 @@ object AppAudioPreview {
         }
 
         // ④ 领新代际之前先做硬上限检查（sid 尚未分配，失败也不脏）
-        val pending = synchronized(stateLock) { liveWorkers.size }
-        if (pending > MAX_STALE_WORKERS) {
+        val liveChildrenPending = synchronized(stateLock) {
+            liveAudioChildren.keys.removeAll { !it.isAlive }
+            liveAudioChildren.size
+        }
+        val pending = synchronized(stateLock) { liveWorkers.size + liveChildrenPending }
+        if (liveChildrenPending > 0 || pending > MAX_STALE_WORKERS) {
             synchronized(stateLock) {
                 running = false
                 session = 0
             }
-            val msg = "上一轮引擎仍在收敛（$pending 个 NPU 调用未返回），请稍等几秒再开启"
+            val msg = if (liveChildrenPending > 0)
+                "上一轮三线程音频子线程仍在收敛（$liveChildrenPending 个未返回），请稍等几秒再开启"
+            else
+                "上一轮引擎仍在收敛（$pending 个 NPU 调用未返回），请稍等几秒再开启"
             runCatching { core.logToPy("[p0-03] 拒绝启动：$msg") }
             onStatus(msg)
             return
@@ -1088,15 +1100,23 @@ object AppAudioPreview {
             } finally {
                 // 【v0.6.0 阶段 2】先停子线程并**有上限 join**，确认它们不再读 rec /
                 // 调 rnn·rack / 写 track·writeRvcOutput，之后才释放这些资源。
+                var captureGroupHandedOff = false
+                var playbackHandedOff = false
                 tripleSession?.let { sess ->
                     sess.stopping = true
                     runCatching { rec?.stop() }
+                    // pause() unblocks a blocking track.write(); flush()/release() stay in the
+                    // playback handoff closure so they never race a live child.
                     runCatching { track?.pause() }
-                    runCatching { track?.flush() }
                     sess.interruptAndUnpark()
                     for (t2 in listOf(sess.captureThread, sess.playbackThread)) {
                         if (t2 != null && t2 !== Thread.currentThread()) runCatching { t2.join(1500) }
                     }
+                    val captureAlive = sess.captureThread?.isAlive == true
+                    val playbackAlive = sess.playbackThread?.isAlive == true
+                    // A timed-out child keeps sole ownership of its resource group and releases it on exit.
+                    captureGroupHandedOff = captureAlive
+                    playbackHandedOff = playbackAlive
                     synchronized(stateLock) {
                         if (activeThreading === sess) activeThreading = null
                     }
@@ -1111,18 +1131,40 @@ object AppAudioPreview {
                 runCatching { aec?.release() }
                 runCatching { ns?.release() }
                 runCatching { agc?.release() }
-                runCatching { rec?.stop() }
-                runCatching { rec?.release() }
-                runCatching { track?.pause() }
-                runCatching { track?.flush() }
-                runCatching { track?.release() }
+                if (tripleSession != null) {
+                    val sess = tripleSession
+                    val captureClose = sess.captureHandoff
+                    if (captureClose != null) {
+                        if (captureGroupHandedOff) handoffAfterJoinTimedOut(true, captureClose)
+                        else captureClose.closeByParent()
+                    } else {
+                        runCatching { rec?.stop() }; runCatching { rec?.release() }
+                        runCatching { rnnRef?.get()?.destroy() }
+                        runCatching { EchidnaRack.release() }
+                    }
+                    val playbackClose = sess.playbackHandoff
+                    if (playbackClose != null) {
+                        if (playbackHandedOff) handoffAfterJoinTimedOut(true, playbackClose)
+                        else playbackClose.closeByParent()
+                    } else {
+                        runCatching { track?.pause() }; runCatching { track?.flush() }; runCatching { track?.release() }
+                    }
+                } else {
+                    runCatching { rec?.stop() }
+                    runCatching { rec?.release() }
+                    runCatching { track?.pause() }
+                    runCatching { track?.flush() }
+                    runCatching { track?.release() }
+                }
                 // 【P0-03】注销本代的句柄登记 —— 否则表会随着启停次数一直长。
                 synchronized(stateLock) {
                     holders.remove(sid)
                     liveWorkers.remove(sid)
                 }
-                runCatching<Unit> { rnnRef?.get()?.destroy() }
-                runCatching { EchidnaRack.release() }
+                if (tripleSession == null) {
+                    runCatching<Unit> { rnnRef?.get()?.destroy() }
+                    runCatching { EchidnaRack.release() }
+                }
 
                 // 【P0-03】只有 owner 才能清共享引用 + 动 Python 全局。
                 // 旧实现无条件 `recorder = null; player = null` 且无条件 pyOnnxReset()
@@ -1205,6 +1247,19 @@ object AppAudioPreview {
     ) {
         sess.inputRate = INPUT_RATE
         sess.outputRate = OUTPUT_RATE
+        val captureClose = DelayedCloseHandoff {
+            runCatching { rec.stop() }; runCatching { rec.release() }
+            runCatching { rnn?.destroy() }; runCatching { EchidnaRack.release() }
+        }
+        val playbackClose = DelayedCloseHandoff {
+            runCatching { track.pause() }; runCatching { track.flush() }; runCatching { track.release() }
+        }
+        val readPolicy = CaptureReadPolicy(
+            park = { java.util.concurrent.locks.LockSupport.parkNanos(it) },
+            fail = { reason -> signalTripleFatal(sess, IllegalStateException(reason), onStatus, "采集失败") },
+        )
+        sess.captureHandoff = captureClose
+        sess.playbackHandoff = playbackClose
         val captureBuf = FloatArray(INPUT_BLOCK)
         val inferBuf = FloatArray(INPUT_BLOCK)
         val pcm16 = ShortArray(INPUT_BLOCK)
@@ -1230,7 +1285,8 @@ object AppAudioPreview {
                         if (m > 0) for (i in 0 until m) captureBuf[i] = pcm16[i] / 32768.0f
                         m
                     }
-                    if (n <= 0) continue
+                    if (sess.stopping) break
+                    if (!readPolicy.onRead(n)) continue
                     var s = 0.0; var pk = 0.0
                     for (i in 0 until n) {
                         val v = captureBuf[i]; s += v.toDouble() * v
@@ -1291,8 +1347,13 @@ object AppAudioPreview {
                     sess.wakeInput()
                 }
             } catch (t: Throwable) {
-                if (!sess.stopping) Log.e(TAG, "capture failed", t)
+                if (!sess.stopping) {
+                    Log.e(TAG, "capture failed", t)
+                    signalTripleFatal(sess, t, onStatus, "采集失败")
+                }
             } finally {
+                captureClose.workerFinished()
+                synchronized(stateLock) { liveAudioChildren.remove(Thread.currentThread()) }
                 sess.wakeInput()
             }
         }, "rvc-capture")
@@ -1322,7 +1383,13 @@ object AppAudioPreview {
                     if (wait <= 0) nextTick = SystemClock.elapsedRealtimeNanos()
                 }
             } catch (t: Throwable) {
-                if (!sess.stopping) Log.e(TAG, "playback failed", t)
+                if (!sess.stopping) {
+                    Log.e(TAG, "playback failed", t)
+                    signalTripleFatal(sess, t, onStatus, "播放失败")
+                }
+            } finally {
+                playbackClose.workerFinished()
+                synchronized(stateLock) { liveAudioChildren.remove(Thread.currentThread()) }
             }
         }, "rvc-playback")
 
@@ -1332,6 +1399,10 @@ object AppAudioPreview {
         synchronized(stateLock) {
             holders[sid]?.captureThread = capture
             holders[sid]?.playbackThread = playback
+        }
+        synchronized(stateLock) {
+            liveAudioChildren[capture] = true
+            liveAudioChildren[playback] = true
         }
         capture.start()
         playback.start()
@@ -1383,6 +1454,21 @@ object AppAudioPreview {
             sess.stopping = true
             sess.interruptAndUnpark()
 
+        }
+    }
+
+    private fun signalTripleFatal(
+        sess: ThreadingSession,
+        error: Throwable,
+        onStatus: (String) -> Unit,
+        label: String,
+    ) {
+        if (!sess.fatalReported.compareAndSet(false, true)) return
+        sess.stopping = true
+        try {
+            onStatus("$label：${error.message ?: error.javaClass.simpleName}")
+        } finally {
+            sess.interruptAndUnpark()
         }
     }
 

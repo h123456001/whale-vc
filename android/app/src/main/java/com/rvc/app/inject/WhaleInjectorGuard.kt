@@ -37,6 +37,8 @@ object WhaleInjectorGuard {
     fun lockName(pkg: String): String = "$pkg.injector.lock"
 
     @Volatile private var lock: android.net.LocalServerSocket? = null
+    @Volatile private var lockPkg: String? = null
+    @Volatile private var activeProcessGate: ExclusiveProcessGate? = null
     val startWallMs = System.currentTimeMillis()
 
     private val fmt = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US)
@@ -54,10 +56,18 @@ object WhaleInjectorGuard {
     /** /proc 里所有名为 <pkg>:injector 的进程（不含自己）。 */
     fun scan(pkg: String): List<Int> {
         val me = Process.myPid()
+        val procEntries = File("/proc").list() ?: throw IllegalStateException("cannot enumerate /proc")
         val name = "$pkg:injector"
-        return (File("/proc").list() ?: emptyArray()).mapNotNull { it.toIntOrNull() }.filter { it != me }.filter { pid ->
-            runCatching { File("/proc/$pid/cmdline").readBytes().takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.UTF_8) == name }.getOrDefault(false)
+        val result = ArrayList<Int>()
+        for (pid in procEntries.mapNotNull { it.toIntOrNull() }.filter { it != me }) {
+            val cmdline = File("/proc/$pid/cmdline")
+            if (!cmdline.exists()) continue // a process may exit between proc enumeration and inspection
+            val actual = runCatching {
+                cmdline.readBytes().takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.UTF_8)
+            }.getOrElse { throw IllegalStateException("cannot inspect process $pid", it) }
+            if (actual == name) result += pid
         }
+        return result
     }
 
     /** /proc/<pid>/stat 第 22 列：进程启动时刻（开机后的时钟滴答），比较新旧用；读不到 = -1。 */
@@ -72,50 +82,42 @@ object WhaleInjectorGuard {
      * 单例：返回 true = 本进程继续当注入进程；false = 已有更新的注入进程，本进程应退出。
      * [log] 写服务日志（App 连上后经 TX_LOG_DUMP 搬走）。最多耗时约 4 s。
      */
+    @Synchronized
     fun acquire(pkg: String, log: (Char, String) -> Unit): Boolean {
-        val me = Process.myPid()
-        val myStart = startTicks(me)
-        val deadline = System.currentTimeMillis() + 4000
-        var killedAny = false
-        val dir = dirFor(pkg)
-        while (true) {
-            val others = scan(pkg)
-            val newer = others.filter { val t = startTicks(it); t > myStart || (t == myStart && it > me) }
-            if (newer.isNotEmpty()) {
-                log('W', "注入进程单例：已有更新的注入进程 $newer，本进程（pid=$me）让路退出")
-                record(pkg, "单例：已有更新的注入进程 $newer，本进程让路退出")
-                return false
-            }
-            if (others.isNotEmpty()) {
-                killedAny = true
-                log('W', "注入进程单例：发现旧注入进程 $others，先发停止请求（等其注销注入并还原后自行退出）")
-                for (p in others) runCatching { File(dir, STOP_PREFIX + p).apply { parentFile?.mkdirs() }.writeText("singleton $me\n") }
-                val t0 = System.currentTimeMillis()
-                while (System.currentTimeMillis() - t0 < 2000 && others.any { alive(it) }) Thread.sleep(100)
-                for (p in others) {
-                    if (!alive(p)) {
-                        log('I', "注入进程单例：旧注入进程 pid=$p 已自行退出（${System.currentTimeMillis() - t0}ms）")
-                        record(pkg, "单例：旧注入进程 pid=$p 收到停止请求后已退出")
-                    } else {
-                        val r = runCatching { android.system.Os.kill(p, android.system.OsConstants.SIGKILL); "已发送" }.getOrElse { "失败：${it.message}" }
-                        log('W', "注入进程单例：旧注入进程 pid=$p 2 s 未退出，SIGKILL $r")
-                        record(pkg, "单例：旧注入进程 pid=$p 停止请求超时，SIGKILL $r")
-                    }
-                    runCatching { File(dir, STOP_PREFIX + p).delete() }
-                }
-                Thread.sleep(150)
-            }
-            if (lock == null) lock = runCatching { android.net.LocalServerSocket(lockName(pkg)) }.getOrNull()
-            if (lock != null && scan(pkg).isEmpty()) break
-            if (System.currentTimeMillis() > deadline) {
-                log('W', "注入进程单例：4 s 内没拿到锁 / 仍有其他注入进程 ${scan(pkg)}（可能身份不同杀不掉），继续启动")
-                record(pkg, "单例：4 s 内未能独占（剩余 ${scan(pkg)}），继续启动")
-                break
-            }
-            Thread.sleep(200)
+        if (lockPkg == pkg && lock != null) return activeProcessGate?.acquire { log('W', it); record(pkg, it) }
+            ?: runCatching { scan(pkg).isEmpty() }.getOrDefault(false)
+        if (lock != null && lockPkg != pkg) {
+            log('E', "单例锁包名不匹配，拒绝复用")
+            return false
         }
-        if (killedAny) log('I', "注入进程单例：本进程 pid=$me 已独占")
-        return true
+        var opened: android.net.LocalServerSocket? = null
+        val gate = ExclusiveProcessGate(
+            openLock = { android.net.LocalServerSocket(lockName(pkg)).also { opened = it } },
+            scanPeers = { scan(pkg) },
+            nowMs = System::currentTimeMillis,
+            sleep = Thread::sleep,
+        )
+        val acquired = gate.acquire { msg -> log('W', msg); record(pkg, msg) }
+        if (acquired) {
+            lock = opened
+            lockPkg = pkg
+            activeProcessGate = gate
+        }
+        return acquired
+    }
+
+    internal fun acquireWith(
+        pkg: String,
+        openLock: () -> AutoCloseable,
+        scanPeers: () -> List<Int>,
+        nowMs: () -> Long,
+        sleep: (Long) -> Unit,
+        log: (String) -> Unit,
+        timeoutMs: Long = 4_000L,
+    ): Boolean {
+        if (lockPkg == pkg && lock != null) return runCatching { scanPeers().isEmpty() }.getOrDefault(false)
+        val gate = ExclusiveProcessGate(openLock, scanPeers, nowMs, sleep, timeoutMs)
+        return gate.acquire(log)
     }
 
     /** 看门狗轮询：有针对本进程或全部注入进程的停止请求 → 返回来源说明并删掉请求文件。 */
