@@ -26,6 +26,8 @@ internal object PthInstall {
     private const val MARKER_NAME = "voice"
     private const val STAGE_PREFIX = ".pth-stage-"
     private const val MAX_MANIFEST_BYTES = 256 * 1024
+    // Only clear abandoned stages older than a full day: active conversions can outlive a model scan.
+    private const val STALE_STAGE_AGE_MS = 24L * 60 * 60 * 1000
 
     private val conversion = Any()
     private val running = ConcurrentHashMap<String, PthImportResult>()
@@ -80,6 +82,10 @@ internal object PthInstall {
 
     @Synchronized
     fun recover(rolesDir: File) {
+        val cutoff = System.currentTimeMillis() - STALE_STAGE_AGE_MS
+        rolesDir.listFiles { file -> file.isDirectory && file.name.startsWith(STAGE_PREFIX) }
+            ?.filter { it.lastModified() <= cutoff }
+            ?.forEach { runCatching { it.deleteRecursively() } }
         val ready = File(rolesDir, READY_DIR_NAME)
         if (!ready.isDirectory) return
         val marker = File(ready, MARKER_NAME)

@@ -17,6 +17,7 @@ import com.rvc.app.inject.InjectMode
 import com.rvc.app.inject.WhaleShizukuLauncher
 import com.rvc.app.pthimport.IndexConvert
 import com.rvc.app.pthimport.PthConvert
+import com.rvc.app.pthimport.PthInstall
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -475,10 +476,24 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                         },
                         onFail = { message -> _importResult.value = message },
                     ) ?: return@withContext null
+                    val existingRole = RoleManager.resolveRoleDir(core.filesDir, converted.vid)
+                    if (existingRole != null) {
+                        runCatching {
+                            val staging = converted.generatorStd.parentFile
+                            if (staging != null && staging.name.startsWith(".pth-stage-") &&
+                                staging.canonicalFile.parentFile == RoleManager.rolesDir(core.filesDir).canonicalFile
+                            ) staging.deleteRecursively()
+                        }
+                        throw IllegalStateException("该音色已存在，如需更新索引请先删除后重新导入")
+                    }
                     var index = converted.indexBin
                     var warning: String? = null
                     if (indexUri != null) {
-                        runCatching { IndexConvert.run(app, indexUri, converted.vid, converted.generatorStd.parentFile!!).outputFile }
+                        val stagingDir = converted.generatorStd.parentFile
+                        if (stagingDir == null || !stagingDir.name.startsWith(".pth-stage-")) {
+                            throw IllegalStateException("该音色已存在，如需更新索引请先删除后重新导入")
+                        }
+                        runCatching { IndexConvert.run(app, indexUri, converted.vid, stagingDir).outputFile }
                             .onSuccess { index = it }
                             .onFailure { warning = "索引未关联：${it.message ?: "格式不支持"}" }
                     }
@@ -492,6 +507,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Throwable) {
                 _importResult.value = "PTH 导入失败：${e.message ?: e.javaClass.simpleName}"
             } finally {
+                PthInstall.invalidate(uri.toString(), displayName)
                 _downloading.value = false
                 _downloadProgress.value = 0
                 _downloadState.value = null

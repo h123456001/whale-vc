@@ -101,6 +101,11 @@ object Catalog {
         return issues
     }
 
+    internal fun shouldAllowEmptyRolesOnly(issues: List<CheckIssue>, root: JSONObject?): Boolean =
+        issues.isNotEmpty() && issues.all {
+            it.level == CheckIssue.Level.ERROR && it.message == "清单中没有任何角色"
+        } && root?.optInt("schema") == 1 && (root.optJSONArray("shared")?.length() ?: 0) > 0
+
     private fun parseRoleFile(f: JSONObject): RoleFile {
         val mirrors = mutableMapOf<String, String>()
         val m = f.optJSONObject("mirrors") ?: JSONObject()
@@ -151,9 +156,7 @@ object Catalog {
                     val text = bytes.toString(Charsets.UTF_8)
                     val issues = validate(text)
                     val root = runCatching { JSONObject(text.trimStart().removePrefix("\uFEFF")) }.getOrNull()
-                    val allowEmptyRoles = issues.all {
-                        it.level == CheckIssue.Level.ERROR && it.message == "清单中没有任何角色"
-                    } && root?.optInt("schema") == 1 && (root.optJSONArray("shared")?.length() ?: 0) > 0
+                    val allowEmptyRoles = shouldAllowEmptyRolesOnly(issues, root)
                     if (issues.any { it.level == CheckIssue.Level.ERROR } && !allowEmptyRoles) {
                         throw IllegalArgumentException(issues.filter { it.level == CheckIssue.Level.ERROR }.joinToString("; ") { it.message })
                     }

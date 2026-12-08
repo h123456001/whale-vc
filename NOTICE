@@ -26,3 +26,5 @@ M2 端上原版 .pth + .index 直导：
   THIRD_PARTY_NOTICES.md 的“M2”段落与各移植文件头部的来源标注。
   转换模板资产（android/app/src/main/assets/pthkit.zip）同样取自 MicMask 仓库（GPL-3.0）。
   .pth 直导思路借鉴 mobile-rvc（MIT），未复制其源码。
+
+其余为本项目自研部分(RVC 引擎、UI、注入整合),随本项目一并按 GPL-3.0 提供。

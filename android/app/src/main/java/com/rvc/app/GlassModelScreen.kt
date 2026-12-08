@@ -179,13 +179,27 @@ fun GlassModelScreen(
         if (uri != null) vm.importRole(uri)
     }
     var pendingPthUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pendingPthDisplayName by remember { mutableStateOf<String?>(null) }
+    fun pthDisplayName(uri: android.net.Uri): String {
+        val fromProvider = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getString(index) else null
+            }
+        }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        val fallback = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.trim()?.takeIf { it.isNotBlank() }
+        return fromProvider ?: fallback ?: "model.pth"
+    }
     val importIndexPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { indexUri ->
         val pthUri = pendingPthUri
+        val displayName = pendingPthDisplayName ?: "model.pth"
         pendingPthUri = null
-        if (pthUri != null) vm.importPth(pthUri, indexUri, pthUri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "model.pth")
+        pendingPthDisplayName = null
+        if (pthUri != null) vm.importPth(pthUri, indexUri, displayName)
     }
     val importPthPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         pendingPthUri = uri
+        pendingPthDisplayName = uri?.let(::pthDisplayName)
     }
     val keyBase = remember { keyVal }
     val rmsBase = remember { rmsVal }
@@ -224,7 +238,7 @@ fun GlassModelScreen(
     fun launchPthImport() = importPthPicker.launch(arrayOf("*/*"))
 
     pendingPthUri?.let { pthUri ->
-        androidx.compose.ui.window.Dialog(onDismissRequest = { pendingPthUri = null }) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { pendingPthUri = null; pendingPthDisplayName = null }) {
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(GlassPalette.Surface).padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -236,8 +250,10 @@ fun GlassModelScreen(
                         importIndexPicker.launch(arrayOf("*/*"))
                     }.padding(8.dp), color = GlassPalette.Primary)
                     Text("跳过，直接导入", Modifier.clickable {
+                        val displayName = pendingPthDisplayName ?: pthDisplayName(pthUri)
                         pendingPthUri = null
-                        vm.importPth(pthUri, null, pthUri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "model.pth")
+                        pendingPthDisplayName = null
+                        vm.importPth(pthUri, null, displayName)
                     }.padding(8.dp), color = GlassPalette.Ink)
                 }
             }

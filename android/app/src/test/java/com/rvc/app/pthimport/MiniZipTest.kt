@@ -3,21 +3,47 @@ package com.rvc.app.pthimport
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class MiniZipTest {
-    private fun zip(method: Int): File {
+    private fun zip(method: Int, name: String = "sample", data: ByteArray = "whale-data".toByteArray()): File {
         val f = File.createTempFile("minizip", ".zip")
         ZipOutputStream(f.outputStream()).use { z ->
-            val e = ZipEntry("sample"); e.method = method
-            if (method == ZipEntry.STORED) { val b = "whale-data".toByteArray(); e.size = b.size.toLong(); e.compressedSize = b.size.toLong(); val crc = java.util.zip.CRC32(); crc.update(b); e.crc = crc.value }
-            z.putNextEntry(e); z.write("whale-data".toByteArray()); z.closeEntry()
+            val e = ZipEntry(name); e.method = method
+            if (method == ZipEntry.STORED) { e.size = data.size.toLong(); e.compressedSize = data.size.toLong(); e.crc = CRC32().also { it.update(data) }.value }
+            z.putNextEntry(e); z.write(data); z.closeEntry()
         }
         return f
     }
+    private fun find(bytes: ByteArray, sig: Int): Int = (0 until bytes.size - 3).first { i ->
+        ByteBuffer.wrap(bytes, i, 4).order(ByteOrder.LITTLE_ENDIAN).int == sig
+    }
+
     @Test fun readsStoredEntry() { val f = zip(ZipEntry.STORED); try { MiniZip(f).use { assertEquals("whale-data", String(it.read("sample"))) } } finally { f.delete() } }
     @Test fun readsDeflateEntry() { val f = zip(ZipEntry.DEFLATED); try { MiniZip(f).use { assertEquals("whale-data", String(it.read("sample"))) } } finally { f.delete() } }
-    @Test fun streamedAndWholeEntryMatch() { val f = zip(ZipEntry.DEFLATED); try { MiniZip(f).use { z -> assertArrayEquals(z.read("sample"), z.openStream("sample").use { it.readBytes() }) } } finally { f.delete() } }
-    @Test fun entryLimitIsTwoGiB() { assertEquals(2L * 1024 * 1024 * 1024, MiniZip.MAX_ENTRY_BYTES) }
+    @Test fun sixtyFourKChunkedStreamMatchesWholeEntry() {
+        val data = ByteArray(173_111) { (it * 17).toByte() }; val f = zip(ZipEntry.DEFLATED, data = data)
+        try { MiniZip(f).use { z -> assertArrayEquals(data, z.openStream("sample").use { it.readBytes() }); assertArrayEquals(data, z.read("sample")) } } finally { f.delete() }
+    }
+    @Test fun unsupportedMethodNineFailsBeforeReadingPayload() {
+        val f = zip(ZipEntry.DEFLATED); try {
+            val b = f.readBytes(); val local = find(b, 0x04034b50); val cd = find(b, 0x02014b50)
+            ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).putShort(local + 8, 9); ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).putShort(cd + 10, 9); f.writeBytes(b)
+            MiniZip(f).use { z ->
+                assertTrue(assertThrows(IllegalArgumentException::class.java) { z.openStream("sample") }.message!!.contains("不支持的压缩方式"))
+                assertTrue(assertThrows(IllegalArgumentException::class.java) { z.read("sample") }.message!!.contains("不支持的压缩方式"))
+            }
+        } finally { f.delete() }
+    }
+    @Test fun forgedTwoGiBPlusOneEntryIsRejectedAtOpenStreamBoundary() {
+        val f = zip(ZipEntry.DEFLATED); try {
+            val b = f.readBytes(); val cd = find(b, 0x02014b50)
+            ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).putInt(cd + 24, Int.MIN_VALUE + 1); f.writeBytes(b)
+            MiniZip(f).use { z -> assertTrue(assertThrows(IllegalArgumentException::class.java) { z.openStream("sample") }.message!!.contains("2 GiB")) }
+        } finally { f.delete() }
+    }
 }

@@ -49,16 +49,21 @@ object PthImport {
         if (head[0] != 'P'.code.toByte() || head[1] != 'K'.code.toByte())
             throw IllegalArgumentException("不是新版 PyTorch 格式（旧版 .pth 需要先在电脑上用新版 torch 重新保存）")
         val zip = MiniZip(f)
-        val pkl = zip.entries().firstOrNull { it.name.endsWith("data.pkl") }
-            ?: run { zip.close(); throw IllegalArgumentException("压缩包里没有 data.pkl") }
-        val prefix = pkl.name.removeSuffix("data.pkl")
-        require(pkl.size <= Pickle.MAX_PICKLE_BYTES) { "data.pkl 超过 64 MiB 上限，疑似畸形文件" }
-        val pklBytes = zip.read(pkl.name)
-        val rootAny = runCatching { Pickle.parse(pklBytes) }.getOrElse { zip.close(); throw it }
-        @Suppress("UNCHECKED_CAST")
-        val root = rootAny as? Map<String, Any?>
-            ?: run { zip.close(); throw IllegalArgumentException("不是 RVC 模型（根对象不是字典）") }
-        return Pth(zip, root, prefix)
+        return try {
+            val pkl = zip.entries().firstOrNull { it.name.endsWith("data.pkl") }
+                ?: throw IllegalArgumentException("压缩包里没有 data.pkl")
+            val prefix = pkl.name.removeSuffix("data.pkl")
+            require(pkl.size <= Pickle.MAX_PICKLE_BYTES) { "data.pkl 超过 64 MiB 上限，疑似畸形文件" }
+            val pklBytes = zip.read(pkl.name)
+            val rootAny = Pickle.parse(pklBytes)
+            @Suppress("UNCHECKED_CAST")
+            val root = rootAny as? Map<String, Any?>
+                ?: throw IllegalArgumentException("不是 RVC 模型（根对象不是字典）")
+            Pth(zip, root, prefix)
+        } catch (t: Throwable) {
+            runCatching { zip.close() }
+            throw t
+        }
     }
 
     private fun halfToFloat(h: Short): Float {
