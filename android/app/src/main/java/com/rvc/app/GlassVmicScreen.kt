@@ -210,14 +210,29 @@ fun GlassVmicScreen(
         // ===== M1 注入模式：明确区分 Shizuku、Root 与普通试听 =====
         Column(Modifier.fillMaxWidth().glassMaterialCard().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("注入模式", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(700))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(InjectMode.SHIZUKU to "Shizuku 免Root", InjectMode.ROOT to "Root", InjectMode.NORMAL to "普通").forEach { (mode, title) ->
                     val selected = injectMode == mode
-                    Text(
-                        text = if (selected) "● $title" else title,
-                        fontSize = 12.sp,
-                        modifier = Modifier.weight(1f).clickable { vm.setInjectMode(mode) },
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(GlassPalette.PillShape)
+                            .background(if (selected) GlassPalette.primarySoft() else GlassPalette.wellBackground())
+                            .border(1.dp, if (selected) GlassPalette.Primary else GlassPalette.wellBorder(), GlassPalette.PillShape)
+                            .semantics { role = Role.RadioButton; this.selected = selected }
+                            .clickable { vm.setInjectMode(mode) }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = title,
+                            color = if (selected) GlassPalette.Primary else GlassPalette.Ink2,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight(700) else FontWeight(500),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
             Text(
@@ -316,7 +331,9 @@ fun GlassVmicScreen(
                             fontWeight = FontWeight(600),
                         )
                         Text(
-                            text = "注入流垫入 -60 dBFS 粉噪，防止静音时被对方判为断麦",
+                            text = if (injectMode == InjectMode.SHIZUKU)
+                                "Shizuku 免 Root 模式下已由 shell 服务内置微底噪，无需重复开启"
+                            else "注入流垫入 -60 dBFS 粉噪，防止静音时被对方判为断麦",
                             fontSize = 11.5.sp,
                             color = GlassPalette.Ink3,
                             maxLines = 2,

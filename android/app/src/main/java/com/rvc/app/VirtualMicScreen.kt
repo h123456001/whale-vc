@@ -2,6 +2,12 @@ package com.rvc.app
 import com.rvc.app.inject.InjectMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,7 +26,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -148,9 +159,29 @@ fun VirtualMicScreen(
             Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text("注入模式")
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(InjectMode.SHIZUKU to "Shizuku 免 Root", InjectMode.ROOT to "Root", InjectMode.NORMAL to "普通").forEach { (mode, label) ->
-                            TextButton(text = if (injectMode == mode) "● $label" else label, onClick = { vm.setInjectMode(mode) })
+                            val selected = injectMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(GlassPalette.PillShape)
+                                    .background(if (selected) GlassPalette.selectedGlassFill() else GlassPalette.pillFloatingSurface())
+                                    .border(1.dp, if (selected) GlassPalette.selectedGlassRim() else GlassPalette.wellBorder(), GlassPalette.PillShape)
+                                    .semantics { role = Role.RadioButton; this.selected = selected }
+                                    .clickable { vm.setInjectMode(mode) }
+                                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) GlassPalette.selectedGlassText() else GlassPalette.Ink2,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight(700) else FontWeight(500),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                     Text("Shizuku 授权：${if (snapshot?.shizukuGranted == true) "已授权" else "未授权/未安装"}", fontSize = 12.sp)
