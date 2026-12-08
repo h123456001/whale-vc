@@ -42,86 +42,9 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             core.prefs.edit().putString("f0_backend", "rmvpe").apply()
         }
         core.prefs.edit().putBoolean("engine_onnx", true).apply()
-        AppAudioPreview.onnxExperimentalRelativeGate = BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_adaptive_gate", false)
-        AppAudioPreview.onnxExperimentalIndex = BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_index", false)
         VirtualMicEngine.currentMode = runCatching { InjectMode.valueOf(core.prefs.getString("vm_inject_mode", "SHIZUKU") ?: "SHIZUKU") }.getOrDefault(InjectMode.SHIZUKU)
     }
 
-    // ---------------- 1:1 UI 外观状态 ----------------
-    // Round13 Debug-only experimental controls. They are persisted only so an
-    // explicit user opt-in survives activity recreation; production defaults remain false.
-    private val _experimentalAdaptiveGate = MutableStateFlow(
-        BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_adaptive_gate", false)
-    )
-    val experimentalAdaptiveGate: StateFlow<Boolean> = _experimentalAdaptiveGate.asStateFlow()
-    private val _experimentalIndex = MutableStateFlow(
-        BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_index", false)
-    )
-    val experimentalIndex: StateFlow<Boolean> = _experimentalIndex.asStateFlow()
-    /** 【v0.6.0 阶段 2】三线程音频管线：仅 Debug 可见，默认关，Release 恒 false。 */
-    private val _useTripleThreading = MutableStateFlow(
-        BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_triple_threading", false)
-    )
-    val useTripleThreading: StateFlow<Boolean> = _useTripleThreading.asStateFlow()
-
-    init {
-        // 只有 Debug 构建可能把实验开关带进运行时；Release 恒为 false。
-        if (BuildConfig.DEBUG) AppAudioPreview.useTripleThreading = _useTripleThreading.value
-    }
-
-    fun setUseTripleThreading(on: Boolean) {
-        if (!BuildConfig.DEBUG) return
-        if (AppAudioPreview.isRunning()) {
-            _notice.value = "请先停止变声，再切换三线程管线"
-            return
-        }
-        _useTripleThreading.value = on
-        AppAudioPreview.useTripleThreading = on
-        core.prefs.edit().putBoolean("exp_r13_triple_threading", on).apply()
-        _notice.value = if (on) "三线程音频管线：开（下次启动生效，实验）" else "三线程音频管线：关（单线程，下次启动生效）"
-    }
-
-    fun setExperimentalAdaptiveGate(on: Boolean) {
-        if (!BuildConfig.DEBUG) return
-        if (AppAudioPreview.isRunning()) { _notice.value = "请先停止变声，再切换门限实验"; return }
-        _experimentalAdaptiveGate.value = on
-        AppAudioPreview.onnxExperimentalRelativeGate = on
-        core.prefs.edit().putBoolean("exp_r13_adaptive_gate", on).apply()
-        _notice.value = if (on) "实验门限：自适应（下次启动生效）" else "门限：当前正式阈值（下次启动生效）"
-    }
-
-    fun setExperimentalIndex(on: Boolean) {
-        if (!BuildConfig.DEBUG) return
-        if (AppAudioPreview.isRunning()) { _notice.value = "请先停止变声，再切换索引实验"; return }
-        viewModelScope.launch(Dispatchers.IO) {
-            val dst = File(core.filesDir, "rvc_experiments/index_round13/periphery")
-            val src = File("/sdcard/RVC_UI_Audit/round13/index_verified/periphery")
-            val ok = if (!on) true else stageExperimentalIndex(src, dst)
-            withContext(Dispatchers.Main) {
-                if (!ok) { _notice.value = "索引实验未开启：缺少或无法复制独立分片"; return@withContext }
-                _experimentalIndex.value = on
-                AppAudioPreview.onnxExperimentalIndex = on
-                core.prefs.edit().putBoolean("exp_r13_index", on).apply()
-                _notice.value = if (on) "索引：开（实验，下次启动生效）" else "索引：关（下次启动生效）"
-            }
-        }
-    }
-
-    private fun stageExperimentalIndex(src: File, dst: File): Boolean {
-        val required = listOf("nq_idx.bin", "nq_cent768.bin", "nq_members.bin", "nq_offsets.bin", "nq_cent2.bin", "nq_idx2.bin")
-        if (!required.all { File(src, it).isFile }) return false
-        dst.mkdirs()
-        return try {
-            for (name in required) {
-                val from = File(src, name); val to = File(dst, name)
-                if (!to.isFile || to.length() != from.length()) from.inputStream().use { input -> to.outputStream().use { input.copyTo(it) } }
-            }
-            required.all { File(dst, it).isFile && File(dst, it).length() == File(src, it).length() }
-        } catch (_: Throwable) { false }
-    }
-
-    // 不能只在 Settings Composable 里 remember + 写 prefs：那样其它页面不会
-    // 立即重组。统一由 ViewModel 的 StateFlow 作为单一真相，prefs 只负责持久化。
     private val _glassSkin = MutableStateFlow(
         core.prefs.getString("glass_skin", "frost") ?: "frost"
     )
@@ -179,12 +102,6 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _catalogError = MutableStateFlow<String?>(null)
     val catalogError: StateFlow<String?> = _catalogError.asStateFlow()
-
-    /** 引擎选择：ONNX 角色（推荐，无需角色包）/ 旧角色包链路。 */
-    private val _engineOnnx = MutableStateFlow(
-        core.prefs.getBoolean("engine_onnx", true)
-    )
-    val engineOnnx: StateFlow<Boolean> = _engineOnnx.asStateFlow()
 
     /** R3：默认 CPU，只有 R1 运行时对拍通过后才允许改 HTP。 */
     private val _f0BackendSetting = MutableStateFlow(
@@ -407,13 +324,6 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         _f0BackendSetting.value = value
         core.prefs.edit().putString("f0_backend", value).apply()
         _notice.value = "F0 算法：${value.uppercase()}（下次启动生效）"
-    }
-
-    fun setEngineOnnx(on: Boolean) {
-        _engineOnnx.value = true
-        AppAudioPreview.useOnnxRole = true
-        core.prefs.edit().putBoolean("engine_onnx", true).apply()
-        _notice.value = if (on) "已使用原生 stream-qdq 引擎" else "当前版本仅支持原生 stream-qdq 角色"
     }
 
     // ---------------- 动作 ----------------
@@ -1182,8 +1092,6 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             val p = params()
             withContext(Dispatchers.IO) { StatusSnapshot.advanceGeneration() }
             runCatching { RvcAudioService.start(getApplication()) }
-            AppAudioPreview.onnxPitch = p.key.toFloat()
-            AppAudioPreview.onnxIndexRate = p.idx
             AppAudioPreview.start(
                 context = getApplication(),
                 core = core,
@@ -3298,7 +3206,6 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     // 放在类尾之后，所有属性（含 _injectAuto / injectReqSeq / openPresets…）
     // 都已初始化完毕，怎么调用都不会踩到 null。
     init {
-        AppAudioPreview.useOnnxRole = _engineOnnx.value
         restoreInjectAuto()
         restoreInjectComfort()
         refreshRoles()

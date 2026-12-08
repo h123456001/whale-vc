@@ -98,8 +98,6 @@ fun GlassSettingsScreen(
     val motionOff by vm.glassReduceMotion.collectAsStateWithLifecycle()
     val audioErr by vm.audioErrCount.collectAsStateWithLifecycle()
     val audioErrLast by vm.audioErrLast.collectAsStateWithLifecycle()
-    val experimentalAdaptiveGate by vm.experimentalAdaptiveGate.collectAsStateWithLifecycle()
-    val useTripleThreading by vm.useTripleThreading.collectAsStateWithLifecycle()
     val nativeTier by vm.nativeTierSetting.collectAsStateWithLifecycle()
     val nativeF0Backend by vm.f0BackendSetting.collectAsStateWithLifecycle()
     val spliceMode by vm.spliceModeSetting.collectAsStateWithLifecycle()
@@ -111,7 +109,6 @@ fun GlassSettingsScreen(
     val qnnConsent by vm.qnnConsentAccepted.collectAsStateWithLifecycle()
     var showQnnLicense by remember { mutableStateOf(false) }
     var taps by remember { mutableIntStateOf(0) }
-    val experimentalIndex by vm.experimentalIndex.collectAsStateWithLifecycle()
     // 【A3】无 journal 的孤立共享件备份：为空时整块不渲染，正常用户 0 视觉噪音。
     val retainedSummary by vm.retainedSharedSummary.collectAsStateWithLifecycle()
     var confirmPurge by remember { mutableStateOf(false) }
@@ -460,9 +457,7 @@ fun GlassSettingsScreen(
 
             // ===== 5. 高级引擎调优（可折叠抽屉：默认收起保持清爽，展开零截断） =====
             var advancedOpen by remember { mutableStateOf(false) }
-            val expActiveCount = if (BuildConfig.DEBUG) {
-                (if (experimentalAdaptiveGate) 1 else 0) + (if (experimentalIndex) 1 else 0)
-            } else 0
+            val expActiveCount = 0
             val activeF0Label = nativeF0Backend.uppercase()
             val summaryText = "F0 $activeF0Label · $nativeTier"
             val chevronRot by animateFloatAsState(
@@ -545,28 +540,12 @@ fun GlassSettingsScreen(
                     ) {
                         Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
 
-                        if (BuildConfig.DEBUG) {
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
-                            SettingsSwitchRow(
-                                title = "自适应门限（实验）",
-                                subtitle = "相对底噪动态门限，下次启动生效",
-                                checked = experimentalAdaptiveGate,
-                                onCheckedChange = { vm.setExperimentalAdaptiveGate(it) },
-                            )
-                            SettingsSwitchRow(
-                                title = "独立索引分片（实验）",
-                                subtitle = "4 万帧独立分片检索，默认关闭",
-                                checked = experimentalIndex,
-                                onCheckedChange = { vm.setExperimentalIndex(it) },
-                            )
-                            // 【v0.6.0 阶段 2】三线程 + 双 SPSC RingBuffer 管线（默认关）
-                            SettingsSwitchRow(
-                                title = "三线程音频管线（实验，默认关）",
-                                subtitle = "采集/推理/播放分线程 + SPSC 环形缓冲，下次启动生效",
-                                checked = useTripleThreading,
-                                onCheckedChange = { vm.setUseTripleThreading(it) },
-                            )
-                        }
+                        Text(
+                            text = "M3 使用原生 48 kHz 流式管线；三线程/SPSC 为生产默认。旧 Python 门限与独立分片实验已退役。",
+                            fontSize = 12.sp,
+                            color = GlassPalette.Ink3,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
                     }
                 }
             }

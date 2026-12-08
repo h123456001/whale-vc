@@ -16,7 +16,7 @@ import com.rvc.app.nativeengine.NativeModelStore
 import com.rvc.app.nativeengine.NativeRvcEngine
 
 /**
- * App 内试听链路：48k 麦克风 -> RVCStream(Python/QNN) -> 40k AudioTrack。
+ * App 内试听链路：48k 麦克风 → RNNoise/音频机架 → 原生 48kHz RVC 流式引擎 → AudioTrack。
  *
  * 仅使用 RECORD_AUDIO 与应用私有目录的模型/QNN 资产；不连接 HAL、
  * 不调用 su，也不改写任何 system/vendor/odm 分区。
@@ -93,7 +93,7 @@ object AppAudioPreview {
      *   若两边都用同一把锁 → 「持锁 join，被 join 的线程在等锁」= 必然死锁，
      *   3 秒超时后会带着半清理的状态继续跑（比不加锁更危险）。
      *
-     * 规则：只用它保护**几下赋值**，绝不在持锁期间 join / 调用 Python / 做 IO。
+     * 规则：只用它保护几次引用赋值，绝不在持锁期间 join 或做 IO。
      */
     private val stateLock = Any()
 
@@ -123,7 +123,7 @@ object AppAudioPreview {
      *
      * 只跟踪单个 `worker` 字段是不够的：真机实测残留过 28 个线程，
      * 每次 start() 只 join 最后那一个，前面 27 个永远没人管。
-     * 这些线程都还握着麦克风 + 可能还在 Python 里 —— 必须能全部收敛。
+     * 这些线程可能仍持有麦克风或播放句柄 —— 必须能全部收敛并延迟释放。
      */
     private val liveWorkers = HashMap<Int, Thread>()
     /** Triple-mode audio children outlive their parent after a bounded join timeout. Track them too. */
@@ -153,7 +153,7 @@ object AppAudioPreview {
      * 当前会话代际。0 = 无活跃会话。
      *
      * 【P0-03】只在 [start] 里领号，在 worker 的 finally 里由**同代际**让位。
-     * 一切"改 worker 引用 / 清 recorder·player / reset Python"的动作都必须先校验它。
+     * 一切“改 worker 引用 / 清 recorder·player / 停止原生引擎”的动作都必须先校验世代。
      */
     @Volatile private var session: Int = 0
 
@@ -275,28 +275,6 @@ object AppAudioPreview {
     /** 原生引擎性能快照；引擎未运行时为 null。 */
     fun nativePerf(): String? = activeNativeEngine?.takeIf { it.running }?.perf()
 
-    /** 引擎选择：M3 仅支持 M2 stream-qdq 角色。 */
-    @Volatile var useOnnxRole: Boolean = false
-
-    /** ONNX 角色变调（半音）。 */
-    @Volatile var onnxPitch: Float = 0f
-
-    /** ONNX 角色音色索引强度（0=关）。实测最优 0.2，见 RvcCore.DEFAULT_INDEX_RATE。 */
-    @Volatile var onnxIndexRate: Float = RvcCore.DEFAULT_INDEX_RATE
-
-    /** ONNX 角色 rms 包络混合比。实测 0.25 比 P9 默认 0.75 保真度高约 0.017。 */
-    @Volatile var onnxRmsMix: Float = 0.25f
-
-    /** 【v237/R3】F0 默认 CPU：HTP rmvpe 对拍未通过前不得作为正式路径。 */
-    @Volatile var onnxF0Backend: String = "cpu"
-
-    /** 【OPT-A】块长秒数：0.64=原版 / 0.32=半块流式（Debug 可切换）。 */
-    @Volatile var onnxBlockSec: String = "0.64"
-
-    /** Round13 Debug-only experiments; both are false in release/default sessions. */
-    @Volatile var onnxExperimentalRelativeGate: Boolean = false
-    @Volatile var onnxExperimentalIndex: Boolean = false
-
     fun start(
         context: Context,
         core: RvcCore,
@@ -320,8 +298,8 @@ object AppAudioPreview {
         //   保留这一句只是为了让用户在绝大多数情况下立刻看到提示、不必等几秒。
         if (PreviewSession.isDiagActive()) {
             PreviewSession.noteStartRejectedByDiag()
-            val msg = "诊断自检正在进行（占用 Python 引擎），请等它结束后再开启变声"
-            runCatching { core.logToPy("[p1-a] 拒绝启动：$msg") }
+            val msg = "诊断自检正在占用音频资源，请等它结束后再开启变声"
+            runCatching { core.logNative("[p1-a] 拒绝启动：$msg") }
             onStatus(msg)
             return
         }
@@ -352,18 +330,18 @@ object AppAudioPreview {
         }
         for (w in doomed) w.interrupt()
         // 主线程上不许 join（点"开启变声"会卡 → 观感就是卡死）。
-        // 让位已完成，pyLock 保证旧线程进不了 Python，隔离性不受影响。
+        // 让位已完成，session generation 保证旧 worker 不再持有输出写入权。
         val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         if (!onMain) {
             for (w in doomed) {
-                // 每只最多等 3s：极限情况 Python 正在跑 0.64s 块 + HTP 排队。
+                // 每只最多等 3s：native ORT 当前 hop 与音频队列应安全结束。
                 runCatching { w.join(3000) }
             }
         }
         val stillAlive = doomed.count { it.isAlive }
         if (stillAlive > 0) {
             runCatching {
-                core.logToPy("[p0-03] $stillAlive 个旧 worker 未退出，靠 pyLock 隔离（prev=$prev）")
+                core.logNative("[p0-03] $stillAlive 个旧 worker 未退出，会在资源清理前继续受跟踪（prev=$prev）")
             }
             // 未退出的也要重新纳入跟踪，否则下一次又忘了它们。
             synchronized(stateLock) { doomed.filter { it.isAlive }.forEachIndexed { i, w ->
@@ -386,7 +364,7 @@ object AppAudioPreview {
                 "上一轮三线程音频子线程仍在收敛（$liveChildrenPending 个未返回），请稍等几秒再开启"
             else
                 "上一轮引擎仍在收敛（$pending 个 NPU 调用未返回），请稍等几秒再开启"
-            runCatching { core.logToPy("[p0-03] 拒绝启动：$msg") }
+            runCatching { core.logNative("[p0-03] 拒绝启动：$msg") }
             onStatus(msg)
             return
         }
@@ -408,8 +386,8 @@ object AppAudioPreview {
                 recorder = null
                 player = null
             }
-            val msg = "诊断自检正在进行（占用 Python 引擎），请等它结束后再开启变声"
-            runCatching { core.logToPy("[p1-a2] beginIfNoDiag 拒绝：诊断租约已生效，已完整回滚") }
+            val msg = "诊断自检正在占用音频资源，请等它结束后再开启变声"
+            runCatching { core.logNative("[p1-a2] beginIfNoDiag 拒绝：诊断租约已生效，已完整回滚") }
             onStatus(msg)
             return
         }
@@ -455,13 +433,13 @@ object AppAudioPreview {
                         }
                         adpfSession = phm?.createHintSession(intArrayOf(Process.myTid()), targetNs)
                         adpfActive = adpfSession != null
-                        core.logToPy(
+                        core.logNative(
                             "[adpf] active=$adpfActive tid=${Process.myTid()} " +
                                 "targetMs=${targetNs / 1_000_000L} preferredRate=${phm?.preferredUpdateRateNanos}"
                         )
                     }.onFailure {
                         adpfActive = false
-                        core.logToPy("[adpf] 创建失败（已回退普通调度）: ${it.message}")
+                        core.logNative("[adpf] 创建失败（已回退普通调度）: ${it.message}")
                     }
                 }
                 WhaleVcTileService.requestSync(context)
@@ -485,7 +463,7 @@ object AppAudioPreview {
                     tier = tier,
                     modelStore = NativeModelStore(),
                     f0Kind = f0Kind,
-                    pitchShift = onnxPitch,
+                    pitchShift = key.toFloat(),
                     indexRate = 0.3f, // M3 实时检索口径；旧 Python DEFAULT_INDEX_RATE=0.2 不混用。
                     protect = protect.coerceIn(0f, 0.5f),
                     backend = backend,
@@ -688,14 +666,14 @@ object AppAudioPreview {
                         else
                             "输出走耳机 → 已关闭系统 AGC/降噪/回声消除（保留原始麦克风信号）"
                     )
-                    core.logToPy(
+                    core.logNative(
                         "[fx] AEC=${aec?.enabled} NS=${ns?.enabled} AGC=${agc?.enabled} " +
                             "outDev=$outDevType speakerLike=$speakerLike " +
                             "（可用 AEC=${android.media.audiofx.AcousticEchoCanceler.isAvailable()}）"
                     )
                 }.onFailure {
                     // 部分厂商 ROM 会拒绝创建，不致命 —— 记录后继续
-                    core.logToPy("[fx] 设置系统音效失败: ${it.message}")
+                    core.logNative("[fx] 设置系统音效失败: ${it.message}")
                 }
                 track.play()
                 // 【v232 / E4-1】记录采集与播放实际路由到的设备。
@@ -704,7 +682,7 @@ object AppAudioPreview {
                 runCatching {
                     val rd = rec.routedDevice
                     val td = track.routedDevice
-                    core.logToPy(
+                    core.logNative(
                         "[e4-route] rec_dev=${rd?.type}/${rd?.productName}/${rd?.address} " +
                             "track_dev=${td?.type}/${td?.productName}/${td?.address} " +
                             "src=$capSrc name=${sourceName(capSrc)}"
@@ -855,7 +833,7 @@ object AppAudioPreview {
                         player = null
                     }
                 } else {
-                    core.logToPy("[native] 旧会话 finally 跳过共享句柄清理（session=$sid 已被取代）")
+                    core.logNative("[native] 旧会话 finally 跳过共享句柄清理（session=$sid 已被取代）")
                 }
 
                 // 让位 + 标记退出。顺序：
@@ -889,20 +867,19 @@ object AppAudioPreview {
                 running = false
             }
             PreviewSession.abandon(sid)
-            runCatching { core.logToPy("[p0-03] worker 启动失败，已回滚: ${t.message}") }
+            runCatching { core.logNative("[p0-03] worker 启动失败，已回滚: ${t.message}") }
             onStatus("试听启动失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
 
     /**
-     * 【v0.6.0 阶段 2】三线程 SPSC 管线（Debug 实验，默认关闭）。
+     * M3 三线程 SPSC 管线，采集/推理/播放各司其职，生产默认启用。
      *
      * 线程职责严格分离：
-     *   · rvc-capture(-19)  ：只读 AudioRecord、跑 rnn/rack、投递 inputRing；绝不碰 Python、
-     *                         绝不调用 track.write / writeRvcOutput。
-     *   · 本函数所在线程(-16)：唯一持 pyLock 的推理线程，消费 inputRing、写 outputRing。
-     *   · rvc-playback(-19) ：唯一调用 track.write 与 VirtualMicEngine.writeRvcOutput 的线程，
-     *                         保护 RvcResampler / InjectComfortNoise / sinkStream 的单写者状态。
+     *   · rvc-capture(-19)：只读 AudioRecord、跑 RNNoise/机架、投递 inputRing；不写播放设备。
+     *   · 本函数线程：唯一消费 inputRing 并聚齐 native hop，再调用 submitHop。
+     *   · rvc-playback(-19)：唯一调用 track.write 与 VirtualMicEngine.writeRvcOutput 的线程，
+     *                        保持 RvcResampler / InjectComfortNoise / sinkStream 的单写者状态。
      */
     private fun runTriplePipeline(
         sess: ThreadingSession,
@@ -988,7 +965,7 @@ object AppAudioPreview {
                     if (!echoWarned && echoScore >= 8) {
                         echoWarned = true
                         runCatching { track.setVolume(0.25f) }
-                        core.logToPy("[echo] 三线程模式检测到自激，已把本地播放音量降到 25%")
+                        core.logNative("[echo] 三线程模式检测到自激，已把本地播放音量降到 25%")
                         onStatus("检测到外放声音被麦克风录回（自激）。已自动降低播放音量。")
                     }
                     var block = captureBuf
@@ -1005,7 +982,7 @@ object AppAudioPreview {
                             var outPk = 0.0
                             for (i in 0 until nproc) { val v = kotlin.math.abs(rackOut[i]).toDouble(); if (v > outPk) outPk = v }
                             if (prePk > 1e-4 && outPk > prePk * 2.5 && outPk > 1.0) {
-                                if (++rackBad >= 3) { rackBypassed = true; core.logToPy("[rack] 机架增益异常，三线程模式已旁路") }
+                                if (++rackBad >= 3) { rackBypassed = true; core.logNative("[rack] 机架增益异常，三线程模式已旁路") }
                             } else rackBad = 0
                         }
                     }
@@ -1128,7 +1105,7 @@ object AppAudioPreview {
 
     /** 熔断释放会阻塞 12s（su waitFor），必须离开实时线程异步执行。 */
     private fun releaseInjectAsync(context: Context, core: RvcCore, reason: String) {
-        runCatching { core.logToPy("$reason → 异步关闭注入") }
+        runCatching { core.logNative("$reason → 异步关闭注入") }
         Thread({
             runCatching { VirtualMicEngine.release(context) }
         }, "rvc-inject-release").apply { isDaemon = true }.start()

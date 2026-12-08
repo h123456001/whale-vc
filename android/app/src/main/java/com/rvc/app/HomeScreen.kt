@@ -58,7 +58,6 @@ fun HomeScreen(
     val notice by vm.notice.collectAsStateWithLifecycle()
 
     val profile by vm.debugProfile.collectAsStateWithLifecycle()
-    val engineOnnx by vm.engineOnnx.collectAsStateWithLifecycle()
     val key by vm.debugKey.collectAsStateWithLifecycle()
     val rms by vm.debugRms.collectAsStateWithLifecycle()
     val idx by vm.debugIdx.collectAsStateWithLifecycle()
@@ -83,31 +82,12 @@ fun HomeScreen(
             .fillMaxSize()
             .padding(contentPadding),
     ) {
-        // ---- 引擎选择 ----
+        // ---- M3 原生引擎状态 ----
         item(key = "engine") {
-            Card(
-                modifier = Modifier
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 8.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = "ONNX 角色引擎")
-                        Text(
-                            text = if (engineOnnx)
-                                "用 /sdcard/models/胡桃 三个 onnx（HTP/CPU），不需要角色包"
-                            else "用角色包（z_producer/dec_short QNN context binary）",
-                        )
-                    }
-                    Switch(
-                        checked = engineOnnx,
-                        onCheckedChange = { vm.setEngineOnnx(it) },
-                    )
+            Card(modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text("原生 Kotlin 流式引擎")
+                    Text("48 kHz 端到端 · stream-qdq 角色 · Python 推理链已退役", modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }

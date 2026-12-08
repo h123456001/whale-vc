@@ -16,8 +16,8 @@ class RvcCore(applicationContext: Context) {
     val appContext: Context get() = ctx
     val filesDir: File get() = ctx.filesDir
 
-    /** Retain the legacy logging call name while routing logs directly to Android. */
-    fun logToPy(msg: String) {
+    /** Retain a single Android log entry point for audio and UI diagnostics. */
+    fun logNative(msg: String) {
         android.util.Log.i("RvcGain", msg)
     }
 
