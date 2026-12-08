@@ -1,10 +1,10 @@
 {
-  "tag": "v0.5.1",
-  "version": "0.5.1",
-  "version_code": 253,
-  "notes": "> **升级提示**：自 0.5.1 起切换为正式发布签名（`app-release.apk`）。从 0.5.0 升级需先备份音色并卸载旧版重装；自 0.5.1 起后续版本支持 App 内无损原地更新。\n\n### 安全与数据保护\n- 外部磁盘模型（`/sdcard/models/` / `disk:`）增加删除、重命名纵深保护：仅允许操作 App 私有角色包；外部模型的破坏性入口改由文件管理器处理。\n- ZIP 导入强化路径穿越、事务恢复、符号链接与大小边界检查；孤立共享件备份可在设置页按需查看并经二次确认清理，不影响已安装模型。\n- 下载断点续传绑定规范源 URL、期望大小和 SHA-256，兼容临时 CDN 签名重定向；已下满文件支持本地校验后恢复完成。\n\n### 体验与稳定性\n- 外部 ZIP 导入使用单次流读取，循环校验 ZIP 魔数并有界拷贝，兼容微信、QQ 等一次性 `content://` 提供方；SIZE 元数据查询失败时安全降级。\n- Glass 界面恢复全局提示胶囊；停机时原子写入 `rvc_status.json` 终态，并串行化停机清理与快速重启，避免旧停机误伤新会话。\n- 角色重命名与删除改在 IO 线程执行；外部磁盘角色的重命名/删除入口收起。\n\n### 工程与诊断\n- 新增 GitHub Actions 官方 CI：密钥扫描、JVM 单测、prod/design 双变体构建；严格解析 JUnit XML，核对实际 testcase、零失败/跳过及测试数量下限。\n- 构建配置移除开发机绝对路径，Gradle Wrapper 使用官方发行版及 SHA-256 校验；ARM64 验证脚本可安全传入 aapt2 覆盖参数。\n- 补充推理后端路由与 ContentVec HTP 实验文档；本版共 185 项 JVM 测试通过，CI 与双变体构建全绿。",
-  "apk_url": "https://github.com/weijievpl/whale-vc/releases/download/v0.5.1/app-release.apk",
-  "size": 89308615,
-  "sha256": "1e409676ddd1999ef70a3898c083e737c5c41f6e314c9a55c810fc49bef86afd",
+  "tag": "v0.6.0",
+  "version": "0.6.0",
+  "version_code": 254,
+  "notes": "> **升级提示**：自 0.5.1 起已统一使用正式发布签名（`app-release.apk`）。0.5.1 用户可在 App 内「设置 → 检查更新」无损原地升级至 0.6.0，保留全部音色与设置。\n\n### 注入与音频\n- 新增官方 Shizuku 免 Root 单向 `TX_LIVE_PUSH` 注入（含 Android 16/17 兼容建轨路径）、双记忆门与看门狗自动还麦；完整保留 Root（TCP helper）与普通试听兜底。\n- 虚拟麦界面新增 Shizuku / Root / 普通模式主题胶囊切换；深色模式对比度已优化。\n- 新增离线 FFT SOLA A/B 评估与路线 B 延迟测量探针（`tools/sola_ab.py`、`tools/latency_probe.py`）。\n- 新增实验性三线程 + 双 SPSC RingBuffer 音频管线，默认关闭；包含欠载余弦淡出、子线程异常联动停机与超时资源延迟移交。\n\n### 工程与合规\n- JVM 单元测试棘轮提升至 269 条，0 fail / 0 skip。\n- 补充 MicMask（GPL-3.0）与 Shizuku API（Apache-2.0）第三方归属声明。",
+  "apk_url": "https://github.com/weijievpl/whale-vc/releases/download/v0.6.0/app-release.apk",
+  "size": 89538335,
+  "sha256": "6b27aed7d5eee08433910db7bf9eb80d27288db92879c4d756b8b850e134fdfb",
   "page_url": "https://github.com/weijievpl/whale-vc/releases"
 }
