@@ -27,4 +27,6 @@ M2 端上原版 .pth + .index 直导：
   转换模板资产（android/app/src/main/assets/pthkit.zip）同样取自 MicMask 仓库（GPL-3.0）。
   .pth 直导思路借鉴 mobile-rvc（MIT），未复制其源码。
 
+M3（2026-12-08）：原生 48 kHz 流式推理引擎部分移植自 MicMask（https://github.com/Taocrypt/MicMask，commit 705e5505a9edf8bf9796493b2a8a914689ae496d），遵循 GPL-3.0；ONNX Runtime Java 1.22.0 遵循 MIT。APK 已移除 14 个高通 QNN `.so`；QNN 2.42.0 运行时不随应用分发，仅在用户明确同意 Qualcomm AI Stack License 后通过 QnnPack 从官方 Maven 坐标按需下载，见 THIRD_PARTY_NOTICES.md 的 M3 段落。RNNoise 保留。
+
 其余为本项目自研部分(RVC 引擎、UI、注入整合),随本项目一并按 GPL-3.0 提供。

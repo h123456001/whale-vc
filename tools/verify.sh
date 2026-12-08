@@ -69,4 +69,7 @@ fi
   :app:testProdDebugUnitTest \
   :app:assembleProdDebug \
   :app:assembleDesignDebug \
+  :app:assembleProdRelease \
   --offline --max-workers=1 --no-daemon "$@"
+
+python3 "$REPO/tools/assert-r8-m1-keeps.py" "$REPO/android/app/build/outputs/mapping/prodRelease/mapping.txt"

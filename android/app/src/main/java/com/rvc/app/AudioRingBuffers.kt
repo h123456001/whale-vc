@@ -46,7 +46,7 @@ class InputSpscRing(
 }
 
 /** Producer is inference; playback is the sole consumer. */
-class OutputSpscRing(val capacitySamples:Int=65_536,val fadeSamples:Int=400) {
+class OutputSpscRing(val capacitySamples:Int=65_536,val fadeSamples:Int=480) {
     private val data:FloatArray
     private val writeIndex=AtomicLong(0);private val readIndex=AtomicLong(0)
     private val overruns=AtomicLong(0);private val underruns=AtomicLong(0);private val peak=AtomicLong(0)
@@ -71,8 +71,8 @@ class OutputSpscRing(val capacitySamples:Int=65_536,val fadeSamples:Int=400) {
         return take
     }
     fun bufferedSamples():Int=(writeIndex.get()-readIndex.get()).coerceAtLeast(0L).toInt().coerceAtMost(capacitySamples)
-    fun bufferedMs(sampleRate:Int=40_000):Int=(bufferedSamples().toLong()*1000/sampleRate).toInt()
-    fun peakBufferedMs(sampleRate:Int=40_000):Int=(peak.get()*1000/sampleRate).toInt()
+    fun bufferedMs(sampleRate:Int=48_000):Int=(bufferedSamples().toLong()*1000/sampleRate).toInt()
+    fun peakBufferedMs(sampleRate:Int=48_000):Int=(peak.get()*1000/sampleRate).toInt()
     fun overrunCount():Long=overruns.get();fun underrunCount():Long=underruns.get()
     private fun cosineIn(i:Int,n:Int)=(.5*(1-cos(PI*i/n))).toFloat()
     private fun updatePeak(v:Int){while(true){val old=peak.get();if(v<=old||peak.compareAndSet(old,v.toLong()))return}}

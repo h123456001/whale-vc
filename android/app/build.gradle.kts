@@ -2,7 +2,6 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-    id("com.chaquo.python")
 }
 
 /** Build metadata shown in Settings so screenshots can be tied to the exact APK source. */
@@ -103,7 +102,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // 环境变量缺失时保持未签名（绝不回退 debug 签名，避免「看着能装、实际换签名」）。
             if (releaseSigningProvidedCount == 4) {
                 signingConfig = signingConfigs.getByName("release")
@@ -133,20 +134,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-}
-
-// Chaquopy 17+ 顶层扩展(16→17:AGP 8.13 支持,Python 3.11 保留)
-// Python 解释器路径:优先读环境变量 RVC_BUILD_PYTHON(避免个人绝对路径入库);
-// 未设置时让 Chaquopy 走 PATH 里的 python。
-chaquopy {
-    defaultConfig {
-        buildPython(System.getenv("RVC_BUILD_PYTHON") ?: "python3.12")
-        // 构建环境现有 Python 3.12；运行时代码为纯 Python + numpy，按 Chaquopy 3.12 打包。
-        version = "3.12"
-        pip {
-            install("numpy")
-        }
     }
 }
 

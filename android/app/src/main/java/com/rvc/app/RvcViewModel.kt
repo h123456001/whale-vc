@@ -34,10 +34,14 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     val core = RvcCore(application)
 
     init {
-        // 不依赖 UI 先打开：正式启动 AppAudioPreview 前就把持久化的安全默认值同步。
-        AppAudioPreview.onnxF0Backend = core.prefs.getString("f0_backend", "cpu") ?: "cpu"
-        // 【OPT-A】块长偏好同步到运行时（默认 0.64 原版）
-        AppAudioPreview.onnxBlockSec = core.prefs.getString("block_sec", "0.64") ?: "0.64"
+        // M3 preferences replace the old Python block-size selector. Migrate once,
+        // preserving only the old default/experimental tier intent.
+        migrateNativeTierPreference()
+        val nativeF0 = core.prefs.getString("f0_backend", "rmvpe") ?: "rmvpe"
+        if (nativeF0 !in setOf("rmvpe", "fcpe")) {
+            core.prefs.edit().putString("f0_backend", "rmvpe").apply()
+        }
+        core.prefs.edit().putBoolean("engine_onnx", true).apply()
         AppAudioPreview.onnxExperimentalRelativeGate = BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_adaptive_gate", false)
         AppAudioPreview.onnxExperimentalIndex = BuildConfig.DEBUG && core.prefs.getBoolean("exp_r13_index", false)
         VirtualMicEngine.currentMode = runCatching { InjectMode.valueOf(core.prefs.getString("vm_inject_mode", "SHIZUKU") ?: "SHIZUKU") }.getOrDefault(InjectMode.SHIZUKU)
@@ -184,15 +188,44 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
 
     /** R3：默认 CPU，只有 R1 运行时对拍通过后才允许改 HTP。 */
     private val _f0BackendSetting = MutableStateFlow(
-        core.prefs.getString("f0_backend", "cpu")?.lowercase() ?: "cpu"
+        core.prefs.getString("f0_backend", "rmvpe")?.lowercase() ?: "rmvpe"
     )
     val f0BackendSetting: StateFlow<String> = _f0BackendSetting.asStateFlow()
 
-    /** 【OPT-A】块长设置：0.64=原版全块 / 0.32=半块流式。 */
+    /** M3 block tier: STANDARD 300ms / POWER_SAVE 500ms / ADVANCED 250ms. */
+    private val _nativeTierSetting = MutableStateFlow(
+        core.prefs.getString("tier", "standard") ?: "standard"
+    )
+    val nativeTierSetting: StateFlow<String> = _nativeTierSetting.asStateFlow()
+
+    private val _spliceModeSetting = MutableStateFlow(
+        core.prefs.getString("splice_mode", "FIXED_FADE") ?: "FIXED_FADE"
+    )
+    val spliceModeSetting: StateFlow<String> = _spliceModeSetting.asStateFlow()
+
+    // Kept for the offline conversion UI, which still consumes a seconds string.
     private val _blockSecSetting = MutableStateFlow(
-        core.prefs.getString("block_sec", "0.64") ?: "0.64"
+        when (core.prefs.getString("tier", "standard")) {
+            "power_save" -> "0.50"
+            "advanced" -> "0.25"
+            else -> "0.30"
+        }
     )
     val blockSecSetting: StateFlow<String> = _blockSecSetting.asStateFlow()
+
+    private val _nativePerf = MutableStateFlow<String?>(null)
+    val nativePerf: StateFlow<String?> = _nativePerf.asStateFlow()
+
+    private val _qnnStatus = MutableStateFlow("检查中…")
+    val qnnStatus: StateFlow<String> = _qnnStatus.asStateFlow()
+    private val _qnnProgress = MutableStateFlow(0)
+    val qnnProgress: StateFlow<Int> = _qnnProgress.asStateFlow()
+    private val _qnnBusy = MutableStateFlow(false)
+    val qnnBusy: StateFlow<Boolean> = _qnnBusy.asStateFlow()
+    private val _qnnEnabledSetting = MutableStateFlow(core.prefs.getBoolean("qnn_enabled", false))
+    val qnnEnabledSetting: StateFlow<Boolean> = _qnnEnabledSetting.asStateFlow()
+    private val _qnnConsentAccepted = MutableStateFlow(core.prefs.getBoolean("qnn_license_agreed", false))
+    val qnnConsentAccepted: StateFlow<Boolean> = _qnnConsentAccepted.asStateFlow()
 
     // ---- 【OPT-B】流式块长/前瞻（生产 RVCStream 路径） ----
     val streamBSetting: Int get() = core.prefs.getInt("stream_b", 37)
@@ -216,59 +249,171 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = "流式前瞻 FUTURE=$v2 帧（下次启动生效）"
     }
 
-    /** 实测流引擎稳态 T_proc（需引擎已启动；向流内喂 4 块合成音频）。 */
+    /** Native engine timing is reported by perf(); no synthetic audio is submitted for diagnostics. */
     fun measureStreamLatency() {
-        if (!AppAudioPreview.isRunning()) {
-            _notice.value = "请先启动变声，再测量"; return
+        refreshNativePerf()
+        _notice.value = AppAudioPreview.nativePerf() ?: "原生引擎未运行，暂无性能统计"
+    }
+
+    /** One-time migration required by PR68: 0.64→STANDARD, 0.32→ADVANCED, else STANDARD. */
+    private fun migrateNativeTierPreference() {
+        val prefs = core.prefs
+        val existing = prefs.getString("tier", null)
+        val tier = when (existing?.lowercase()) {
+            "standard", "power_save", "advanced" -> existing.lowercase()
+            else -> when (prefs.getString("block_sec", null)) {
+                "0.32" -> "advanced"
+                "0.64" -> "standard"
+                else -> "standard"
+            }
         }
-        _notice.value = "测量中…"
-        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-            val ms = runCatching { core.pyStreamMeasureLatency() }
-                .getOrElse { -1.0 }
-            _notice.value = if (ms < 0) "测量失败（流未就绪）"
-                            else "流引擎 T_proc=%.0f ms（B=%d 前瞻=%d）".format(ms, streamBSetting, streamFutureSetting)
+        prefs.edit().putString("tier", tier).remove("block_sec").apply()
+        if (prefs.getString("splice_mode", null) !in setOf("FIXED_FADE", "SOLA")) {
+            prefs.edit().putString("splice_mode", "FIXED_FADE").apply()
         }
+    }
+
+    fun setNativeTier(value: String) {
+        if (value !in setOf("standard", "power_save", "advanced")) return
+        if (AppAudioPreview.isRunning()) { _notice.value = "请先停止变声，再切换引擎档位"; return }
+        _nativeTierSetting.value = value
+        _blockSecSetting.value = when (value) {
+            "power_save" -> "0.50"
+            "advanced" -> "0.25"
+            else -> "0.30"
+        }
+        core.prefs.edit().putString("tier", value).apply()
+        _notice.value = when (value) {
+            "power_save" -> "省电档：500ms（下次启动生效）"
+            "advanced" -> "高级档：250ms（低延迟，下次启动生效）"
+            else -> "标准档：300ms（下次启动生效）"
+        }
+    }
+
+    fun setSpliceMode(value: String) {
+        if (value !in setOf("FIXED_FADE", "SOLA")) return
+        if (AppAudioPreview.isRunning()) { _notice.value = "请先停止变声，再切换拼接模式"; return }
+        _spliceModeSetting.value = value
+        core.prefs.edit().putString("splice_mode", value).apply()
+        _notice.value = if (value == "SOLA") "拼接：SOLA2（下次启动生效）" else "拼接：固定淡化（默认，50ms）"
+    }
+
+    fun refreshNativePerf() {
+        _nativePerf.value = runCatching { AppAudioPreview.nativePerf() }.getOrNull()
+    }
+
+    fun refreshQnnStatus() {
+        val arch = com.rvc.app.nativeengine.QnnPack.deviceArch()
+        if (arch == null) {
+            _qnnStatus.value = "本机不是已识别的骁龙架构，NPU 组件不可用"
+            return
+        }
+        val dirs = com.rvc.app.nativeengine.QnnPack.appDirs(getApplication(), arch, allowInternal = false)
+        val installed = com.rvc.app.nativeengine.QnnPack.installedDir(dirs, arch)
+        _qnnStatus.value = if (installed != null) {
+            "QNN ${com.rvc.app.nativeengine.QnnPack.VERSION} · $arch 已安装${if (com.rvc.app.nativeengine.QnnPack.verified(arch)) "（已验证架构）" else "（未真机验证，仅 V75 验证过）"}"
+        } else {
+            "QNN ${com.rvc.app.nativeengine.QnnPack.VERSION} · $arch 未下载${if (com.rvc.app.nativeengine.QnnPack.verified(arch)) "" else "（未真机验证，仅 V75 验证过）"}"
+        }
+    }
+
+    /** Called only after the user explicitly accepts Qualcomm's license in the UI. */
+    fun acceptQnnLicenseAndDownload() {
+        val arch = com.rvc.app.nativeengine.QnnPack.deviceArch()
+        if (arch == null) { refreshQnnStatus(); _notice.value = _qnnStatus.value; return }
+        if (_qnnBusy.value) return
+        _qnnConsentAccepted.value = true
+        core.prefs.edit().putBoolean("qnn_license_agreed", true).apply()
+        _qnnBusy.value = true
+        _qnnProgress.value = 0
+        _qnnStatus.value = "正在准备 QNN 组件…"
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val ctx = getApplication<Application>()
+                    val dir = com.rvc.app.nativeengine.QnnPack.download(
+                        primary = com.rvc.app.nativeengine.QnnPack.appDir(ctx, arch),
+                        arch = arch,
+                        fallback = null,
+                        recreate = { ctx.getExternalFilesDir(null) },
+                        storageState = { android.os.Environment.getExternalStorageState() },
+                        onProgress = { p ->
+                            _qnnProgress.value = if (p.total > 0L) ((p.done * 100L) / p.total).toInt().coerceIn(0, 100) else 0
+                            _qnnStatus.value = "下载 ${p.file} · ${_qnnProgress.value}% · ${p.mirror}"
+                        },
+                    )
+                    dir
+                }
+            }
+            _qnnBusy.value = false
+            outcome.onSuccess {
+                refreshQnnStatus()
+                _notice.value = "QNN 组件已校验并安装。可在设置中启用 NPU 后端"
+            }.onFailure {
+                _qnnStatus.value = "下载失败：${it.message ?: it.javaClass.simpleName}"
+                _notice.value = _qnnStatus.value
+            }
+        }
+    }
+
+    fun deleteQnnComponents() {
+        if (_qnnBusy.value) return
+        if (AppAudioPreview.isRunning()) { _notice.value = "请先停止变声，再删除 QNN 组件"; return }
+        val arch = com.rvc.app.nativeengine.QnnPack.deviceArch()
+        if (arch == null) { refreshQnnStatus(); _notice.value = _qnnStatus.value; return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                com.rvc.app.nativeengine.QnnPack.deleteAll(
+                    com.rvc.app.nativeengine.QnnPack.appDirs(getApplication(), arch, allowInternal = false),
+                )
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                _qnnEnabledSetting.value = false
+                core.prefs.edit().putBoolean("qnn_enabled", false).apply()
+                refreshQnnStatus()
+                _notice.value = if (ok) "QNN 组件已删除，后端已回到 ORT CPU" else "部分 QNN 文件未能删除"
+            }
+        }
+    }
+
+    fun setQnnEnabled(enabled: Boolean) {
+        if (AppAudioPreview.isRunning()) { _notice.value = "请先停止变声，再切换 QNN 后端"; return }
+        if (enabled) {
+            val arch = com.rvc.app.nativeengine.QnnPack.deviceArch()
+            val installed = arch?.let {
+                com.rvc.app.nativeengine.QnnPack.installedDir(
+                    com.rvc.app.nativeengine.QnnPack.appDirs(getApplication(), it, allowInternal = false), it,
+                )
+            }
+            if (!_qnnConsentAccepted.value || installed == null) {
+                _notice.value = if (!_qnnConsentAccepted.value) "请先阅读并同意高通 AI Stack 许可，再下载组件" else "请先下载并校验 QNN 组件"
+                refreshQnnStatus()
+                return
+            }
+        }
+        _qnnEnabledSetting.value = enabled
+        core.prefs.edit().putBoolean("qnn_enabled", enabled).apply()
+        _notice.value = if (enabled) "QNN 后端已启用（启动时不可用会回退 ORT）" else "QNN 后端已关闭，使用 ORT"
     }
 
     fun setBlockSec(value: String) {
-        if (value !in setOf("0.64", "0.32")) return
-        if (AppAudioPreview.isRunning()) {
-            _notice.value = "请先停止变声，再切换块长"
-            return
-        }
-        _blockSecSetting.value = value
-        AppAudioPreview.onnxBlockSec = value
-        core.prefs.edit().putString("block_sec", value).apply()
-        _notice.value = if (value == "0.32") "块长：0.32s（半块流式，延迟更低）"
-                        else "块长：0.64s（原版全块）"
+        // Compatibility for older screens: map their two choices to the new tiers.
+        setNativeTier(if (value == "0.32") "advanced" else "standard")
     }
 
     fun setF0Backend(value: String) {
-        if (value !in setOf("cpu", "htp")) return
-        if (AppAudioPreview.isRunning()) {
-            _notice.value = "请先停止变声，再切换 F0 后端"
-            return
-        }
-        // HTP 还没有通过原始张量对拍，UI 即使点了也不允许切入正式路径。
-        if (value == "htp") {
-            _notice.value = "HTP RMVPE 对拍未通过：已保持 CPU，避免错误音高"
-            return
-        }
+        if (value !in setOf("rmvpe", "fcpe")) return
+        if (AppAudioPreview.isRunning()) { _notice.value = "请先停止变声，再切换 F0 算法"; return }
         _f0BackendSetting.value = value
-        AppAudioPreview.onnxF0Backend = value
         core.prefs.edit().putString("f0_backend", value).apply()
-        _notice.value = "F0 后端：CPU（HTP RMVPE 对拍未通过，已安全回退）"
+        _notice.value = "F0 算法：${value.uppercase()}（下次启动生效）"
     }
 
     fun setEngineOnnx(on: Boolean) {
-        if (AppAudioPreview.isRunning()) {
-            _notice.value = "请先关闭试听再切换引擎"
-            return
-        }
-        _engineOnnx.value = on
-        AppAudioPreview.useOnnxRole = on
-        core.prefs.edit().putBoolean("engine_onnx", on).apply()
-        _notice.value = if (on) "已切换：ONNX 角色引擎" else "已切换：角色包引擎"
+        _engineOnnx.value = true
+        AppAudioPreview.useOnnxRole = true
+        core.prefs.edit().putBoolean("engine_onnx", true).apply()
+        _notice.value = if (on) "已使用原生 stream-qdq 引擎" else "当前版本仅支持原生 stream-qdq 角色"
     }
 
     // ---------------- 动作 ----------------
@@ -303,47 +448,24 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 切换当前角色。若桥接运行中:自动停止并提示需重新开启变声(旧 UI 同逻辑)。 */
+    /** Select a native stream-qdq role; legacy role data remains visible but cannot run in M3. */
     fun setCurrentRole(id: String) {
         val selected = _roles.value.firstOrNull { it.modelId == id }
-        if (selected != null && RoleManager.isStreamQdqRole(selected.dir)) {
-            _notice.value = "该音色为端上直导流式模型，待 v0.7.0 原生引擎(M3)启用后即可直接变声"
+        if (selected == null) { _notice.value = "未找到这个角色，请刷新角色列表"; return }
+        if (!RoleManager.isStreamQdqRole(selected.dir)) {
+            _notice.value = "这是旧版角色，当前引擎无法使用；请用 .pth 重新导入为端上直导角色。旧角色数据已保留。"
             return
         }
-        // 【v223.3 / P4】换模型前先把旧模型的四项参数存好，再载入新模型的值。
-        // 顺序不能反：persistParams() 读的是 _currentRoleId。
         persistParams()
         RoleManager.setCurrentRole(core.prefs, id)
         _currentRoleId.value = id
         restoreParams(id)
         if (AppAudioPreview.isRunning()) {
-            val newKey = paramsKey().toFloat()
-            val newRms = paramsRms()
-            val newIdx = paramsIdx()
-            AppAudioPreview.onnxPitch = newKey
-            AppAudioPreview.onnxRmsMix = newRms
-            AppAudioPreview.onnxIndexRate = newIdx
-            // 【OPT-I 热切换】运行中不停止：后台 prepare 新角色 → swap_role 原子换入，
-            // push 不断流（离线验证通过）。失败回退旧的"停止重启"路径。
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
-                val ok = runCatching {
-                    PreviewSession.withOwnerPy {
-                        core.pyOnnxPrepareRole(
-                            pitch = newKey,
-                            rmsMix = newRms,
-                            indexRate = newIdx,
-                        )
-                        core.pyOnnxSwapRole()
-                    }
-                }.getOrElse { false }
-                if (ok == true) {
-                    _notice.value = "角色已热切换（无中断）"
-                } else {
-                    AppAudioPreview.stop()
-                    _halActive.value = false
-                    _notice.value = "热切换失败，试听已停止，请重新开启"
-                }
-            }
+            AppAudioPreview.stop()
+            _halActive.value = false
+            _notice.value = "角色已切换；旧引擎已停止，请重新开启变声"
+        } else {
+            _notice.value = "已选择端上直导 · 原生 48kHz 角色：${selected.name}"
         }
     }
 
@@ -1031,76 +1153,37 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            val roleDir = RoleManager.currentRoleDir(core.filesDir, core.prefs)
-            // ONNX 角色模式：不需要角色包/共享件，只要 /sdcard/models/胡桃 三个 onnx
-            if (AppAudioPreview.useOnnxRole) {
-                // 【v0.4.18a / S3 重装自愈】先查存储权限再报"缺模型"：
-                // 权限被拒时所有目录候选都落空，报"缺模型"会误导用户去找模型。
-                core.storageAccessProblem()?.let { problem ->
-                    _halActive.value = false
-                    _notice.value = problem
-                    debugLog(problem)
-                    return@launch
-                }
-                if (core.onnxModelDir() == null) {
-                    _halActive.value = false
-                    _notice.value = "缺 ONNX 模型：/sdcard/models/胡桃/{hubert768v2,rmvpe,hutao}.onnx"
-                    return@launch
-                }
-                // 【第 10 轮收口】世代推进必须在 service.start 之前完成：生命周期锁会
-                // 等旧 stopEverythingAsync 的 release/stopService 全部结束后才返回，
-                // 因此旧停机绝不会在新会话拉起 service 后再把它停掉。
-                withContext(Dispatchers.IO) { StatusSnapshot.advanceGeneration() }
-                // 先拉前台服务，防止切到微信后进程被冻结
-                runCatching { RvcAudioService.start(getApplication()) }
-                val p = params()
-                AppAudioPreview.onnxPitch = p.key.toFloat()
-                AppAudioPreview.onnxIndexRate = p.idx
-                AppAudioPreview.onnxRmsMix = p.rms
-                AppAudioPreview.start(
-                    context = getApplication(),
-                    core = core,
-                    key = p.key,
-                    rms = p.rms,
-                    indexRate = p.idx,
-                    protect = p.prot,
-                    roleDir = null,
-                    // 关键：引擎可能启动后几秒内失败退出（模型缺失/QNN 初始化失败等）。
-                    // 之前这里只写内存日志、且无条件把 halActive 设为 true，
-                    // 导致 UI 显示"运行中"但实际引擎已死，用户完全看不到错误。
-                    onStatus = { msg ->
-                        debugLog(msg)
-                        _notice.value = msg
-                        _halActive.value = AppAudioPreview.isRunning()
-                        _engineDetail.value = msg
-                    },
-                )
-                // 等 200ms 让引擎越过初始化阶段，再读真实状态
-                kotlinx.coroutines.delay(200)
-                val alive = AppAudioPreview.isRunning()
-                _halActive.value = alive
-                _notice.value = if (alive) {
-                    "ONNX 角色试听已启动"
-                } else {
-                    "引擎启动失败：${_engineDetail.value}"
-                }
-                // 【P1-E】引擎活了才开始仲裁（没音源时注入了也是静音）
-                if (alive) startArbiter()
+            val roleId = _currentRoleId.value
+            val roleInfo = _roles.value.firstOrNull { it.modelId == roleId }
+            if (roleId == null || roleInfo == null) {
+                _halActive.value = false
+                _notice.value = "请先在模型页选择一个端上直导角色"
                 return@launch
             }
+            if (!RoleManager.isStreamQdqRole(roleInfo.dir)) {
+                _halActive.value = false
+                _notice.value = "这是旧版角色，当前引擎无法使用；请用 .pth 重新导入为端上直导角色。旧角色数据已保留。"
+                return@launch
+            }
+            val roleDir = RoleManager.currentRoleDir(core.filesDir, core.prefs)
             if (roleDir == null) {
                 _halActive.value = false
-                _notice.value = "请先在「模型包」导入并选择角色（或改用 ONNX 角色模式）"
+                _notice.value = "角色目录不可用，请重新扫描角色列表"
                 return@launch
             }
-            if (!RoleManager.isSharedReady(core.filesDir)) {
+            val roleCheck = withContext(Dispatchers.IO) {
+                runCatching { com.rvc.app.nativeengine.StreamQdqRole.open(File(roleDir)) }
+            }
+            if (roleCheck.isFailure) {
                 _halActive.value = false
-                _notice.value = "请先在「模型包」导入本机 SoC 对应的共享件"
+                _notice.value = "原生角色校验失败：${roleCheck.exceptionOrNull()?.message ?: "请重新导入该 .pth 角色"}"
                 return@launch
             }
             val p = params()
-            // 【第 8 轮返工 + 第 9 轮收口】同上：角色包模式启动前推进世代号（IO 线程）。
             withContext(Dispatchers.IO) { StatusSnapshot.advanceGeneration() }
+            runCatching { RvcAudioService.start(getApplication()) }
+            AppAudioPreview.onnxPitch = p.key.toFloat()
+            AppAudioPreview.onnxIndexRate = p.idx
             AppAudioPreview.start(
                 context = getApplication(),
                 core = core,
@@ -1110,13 +1193,23 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 protect = p.prot,
                 roleDir = roleDir,
                 onStatus = { msg ->
+                    debugLog(msg)
                     _notice.value = msg
+                    _engineDetail.value = msg
                     _halActive.value = AppAudioPreview.isRunning()
+                    refreshNativePerf()
                 },
             )
-            _halActive.value = true
-            // 【P1-E】引擎起来了 → 开始按需注入仲裁
-            startArbiter()
+            kotlinx.coroutines.delay(200)
+            val alive = AppAudioPreview.isRunning()
+            _halActive.value = alive
+            refreshNativePerf()
+            _notice.value = if (alive) {
+                "原生 48kHz 角色试听已启动：${roleInfo.name}"
+            } else {
+                "引擎启动失败：${_engineDetail.value}"
+            }
+            if (alive) startArbiter()
         }
     }
 
@@ -1228,26 +1321,10 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 state("START")
                 state("RUNNING")
-                val raw = withContext(Dispatchers.IO) {
-                    if (kind == "minimal") {
-                        JSONObject().put("ok", true).put("mode", "lifecycle_only").toString()
-                    } else if (kind == "development") {
-                        val lease = PreviewSession.acquireDiagLease() ?: error("Python session busy")
-                        try {
-                            lease.py { core.pyBenchmarkDevelopmentRun(taskId, gatePolicy) }
-                                ?: error("Diagnostic lease revoked before benchmark execution")
-                        } finally {
-                            lease.close()
-                        }
-                    } else {
-                        val lease = PreviewSession.acquireDiagLease() ?: error("Python session busy")
-                        try {
-                            lease.py { core.pyBenchmarkRun(JSONArray(ids).toString(), taskId, gatePolicy) }
-                                ?: error("Diagnostic lease revoked before benchmark execution")
-                        } finally {
-                            lease.close()
-                        }
-                    }
+                val raw = if (kind == "minimal") {
+                    JSONObject().put("ok", true).put("mode", "lifecycle_only").toString()
+                } else {
+                    """{"ok":false,"error":"UNSUPPORTED: benchmark requires the retired Python/Chaquopy runtime"}"""
                 }
                 val parsed = JSONObject(raw)
                 if (!parsed.optBoolean("ok", true) && kind != "minimal") {
@@ -1773,11 +1850,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         append("engineStats   = ").append(_engineStats.value).append('\n')
         append("injectStats   = ").append(_injectStats.value).append('\n')
         append("captureSource = ").append(_captureSourceName.value).append('\n')
-        append("\n=== engineInfo ===\n")
-        append(
-            PreviewSession.withOwnerPy { runCatching { core.pyOnnxInfo() }.getOrElse { "err: $it" } }
-                ?: "(无活跃 Python 会话 —— 引擎未启动，这是正常的)"
-        )
+        append("\n=== nativeEnginePerf ===\n")
+        append(AppAudioPreview.nativePerf() ?: "原生引擎未运行；Python engineInfo 已下线")
         append('\n')
         append("\n=== rvc_status.json ===\n")
         // 【v224.3 修】这个文件只有「变声运行中」才被每秒刷新。引擎没跑时
@@ -2013,61 +2087,13 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     private val _cvRawDumpResult = MutableStateFlow("")
     val cvRawDumpResult: StateFlow<String> = _cvRawDumpResult.asStateFlow()
 
-    /**
-     * R1-1/2：对五个有证据价值的 0.64s 块 dump HTP/CPU 原始张量。
-     *
-     * 块索引是最近真实采集 in_raw_1794867334251.f32 内按 0.64s 排列的段：
-     * 0、1 = 正常男声；4、8、10 = App 曾报 952/1010/760Hz 或 CPU 判静音的
-     * 对应时段。真正的选段及统计写入 Python 的 f0ab/manifest.json；这里
-     * 不据听感挑选，不做"哪个结果更像"的分支。
-     */
     fun runF0RawTensorDump() {
-        if (AppAudioPreview.isRunning()) {
-            _f0RawDumpResult.value = "请先停止变声再跑原始张量对拍\n（对拍会切换同一份 QNN graph）"
-            return
-        }
-        viewModelScope.launch {
-            val wav = withContext(Dispatchers.IO) { latestRawCapture() }
-            if (wav == null) {
-                _f0RawDumpResult.value = "找不到真实麦克风采集（in_raw_*.wav）"
-                return@launch
-            }
-            _f0RawDumpResult.value = "样本=${wav.name}\n正在 App 进程 dump HTP/CPU 原始张量…"
-            val raw = withContext(Dispatchers.IO) {
-                core.pyOnnxF0AbDumpRaw(wav.absolutePath, intArrayOf(0, 1, 4, 8, 10))
-            }
-            _f0RawDumpResult.value = summarizeF0RawDump(raw)
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val d = File("/sdcard/RVC_UI_Audit/f0ab").apply { mkdirs() }
-                    File(d, "manifest_from_ui.json").writeText(raw)
-                }
-            }
-        }
+        _f0RawDumpResult.value = "暂不可用：旧 Python/Chaquopy F0 张量导出已随原生引擎迁移下线。未生成或保存任何对拍结果。"
     }
 
-    /** R5：ContentVec HTP/CPU 原始 embedding dump；不启动音频 I/O。 */
+    /** Python-only ContentVec HTP/CPU tensor dump is retired in M3. */
     fun runContentVecRawTensorDump() {
-        if (AppAudioPreview.isRunning()) {
-            _cvRawDumpResult.value = "请先停止变声再跑 ContentVec 对拍"
-            return
-        }
-        viewModelScope.launch {
-            val wav = withContext(Dispatchers.IO) { latestRawCapture() }
-            if (wav == null) {
-                _cvRawDumpResult.value = "找不到真实麦克风采集（in_raw_*.wav）"
-                return@launch
-            }
-            _cvRawDumpResult.value = "样本=${wav.name}\n正在 dump ContentVec HTP/CPU embedding…"
-            val raw = withContext(Dispatchers.IO) { core.pyOnnxContentVecAbDumpRaw(wav.absolutePath) }
-            _cvRawDumpResult.value = raw.take(1800)
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val d = File("/sdcard/RVC_UI_Audit/cvab").apply { mkdirs() }
-                    File(d, "manifest_from_ui.json").writeText(raw)
-                }
-            }
-        }
+        _cvRawDumpResult.value = "暂不可用：旧 Python/Chaquopy ContentVec 张量导出已下线。未生成或保存任何对拍结果。"
     }
 
     private fun summarizeF0RawDump(raw: String): String = runCatching {
@@ -2158,40 +2184,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     }.getOrNull()
 
     private suspend fun runF0AbInner(wavOverride: File?, nBlocks: Int) {
-        if (AppAudioPreview.isRunning()) {
-            _f0AbResult.value = "请先停止变声再跑 A/B\n（离线跑与正式推理共用同一份 Python 全局状态，无法并行）"
-            return
-        }
-        _f0AbResult.value = "准备中…"
-        val wav = withContext(Dispatchers.IO) { wavOverride ?: ensureOfflineSample() }
-        if (wav == null) {
-            _f0AbResult.value = "找不到可用样本（既没有原始采集，也生成不了内置样本）"
-            return
-        }
-        _f0AbResult.value = "样本=${wav.name}\n正在跑 HTP…（约 20~60 s）"
-
-        val htp = withContext(Dispatchers.IO) {
-            runCatching { core.pyOnnxOfflineRun(wav.absolutePath, nBlocks, true) }
-                .getOrElse { """{"ok":false,"error":"${it.toString().replace("\"", "'")}"}""" }
-        }
-        _f0AbResult.value = "样本=${wav.name}\nHTP 完成，正在跑 CPU…（约 30~90 s）"
-        val cpu = withContext(Dispatchers.IO) {
-            runCatching { core.pyOnnxOfflineRun(wav.absolutePath, nBlocks, false) }
-                .getOrElse { """{"ok":false,"error":"${it.toString().replace("\"", "'")}"}""" }
-        }
-        val report = buildString {
-            append("样本=").append(wav.name).append("  N=").append(nBlocks).append('\n')
-            append(compareAb(htp, cpu))
-        }
-        _f0AbResult.value = report
-        withContext(Dispatchers.IO) {
-            runCatching {
-                File("/sdcard/RVC_UI_Audit").mkdirs()
-                File("/sdcard/RVC_UI_Audit/f0_ab.json").writeText(
-                    "{\"sample\":\"${wav.name}\",\"htp\":$htp,\"cpu\":$cpu}")
-                File("/sdcard/RVC_UI_Audit/f0_ab.txt").writeText(report)
-            }
-        }
+        _f0AbResult.value = "暂不可用：旧 Python/Chaquopy 离线 F0 A/B 已下线，未运行推理或生成报告。"
     }
 
     /** 把两次 offline_run 的 JSON 压成一张对拍表。 */
@@ -2314,8 +2307,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             }
             _offlineResult.value = "逐阶段取证中… 样本=${wav.name}\n不会启动麦克风、播放或注入"
             val json = withContext(Dispatchers.IO) {
-                runCatching { core.pyOnnxStageProbe(wav.absolutePath, 60) }
-                    .getOrElse { """{"ok":false,"error":"${it.toString().replace("\"", "'")}"}""" }
+                """{"ok":false,"error":"UNSUPPORTED: Python/Chaquopy stage probe was retired in M3"}"""
             }
             val out = withContext(Dispatchers.IO) {
                 runCatching {
@@ -2344,8 +2336,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             }
             _offlineResult.value = "gamma 开/关单变量双跑中…\n不会启动麦克风、播放或注入"
             val json = withContext(Dispatchers.IO) {
-                runCatching { core.pyOnnxGammaAbProbe(wav.absolutePath, 60) }
-                    .getOrElse { """{"ok":false,"error":"${it.toString().replace("\"", "'")}"}""" }
+                """{"ok":false,"error":"UNSUPPORTED: Python/Chaquopy gamma probe was retired in M3"}"""
             }
             val out = withContext(Dispatchers.IO) {
                 runCatching {
@@ -2377,8 +2368,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             }
             _offlineResult.value = "导出 generator 真正输入/输出中…\n不会启动麦克风、播放或注入"
             val json = withContext(Dispatchers.IO) {
-                runCatching { core.pyOnnxGenContractProbe(wav.absolutePath, 60) }
-                    .getOrElse { """{"ok":false,"error":"${it.toString().replace("\"", "'")}"}""" }
+                """{"ok":false,"error":"UNSUPPORTED: Python/Chaquopy generator probe was retired in M3"}"""
             }
             val out = withContext(Dispatchers.IO) {
                 runCatching {
@@ -2411,8 +2401,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         }
         progress("运行中… 样本=${wav.name} N=$nBlocks")
         return withContext(Dispatchers.IO) {
-            runCatching { core.pyOnnxOfflineRun(wav.absolutePath, nBlocks, true) }
-                .getOrElse { """{"ok":false,"error":"${it.toString().replace("\"", "'")}"}""" }
+            """{"ok":false,"error":"UNSUPPORTED: Python/Chaquopy offline inference was retired in M3"}"""
         }
     }
 
@@ -2744,21 +2733,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     private val f0Loaded = mutableMapOf<String, Boolean>()
 
     fun ensureF0(m: String) {
-        if (f0Loaded[m] == true || f0Loading[m] == true) return
-        f0Loading[m] = true
-        debugLog("加载 F0 提取器 $m …")
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { core.pyInitF0(m) }
-                f0Loaded[m] = true
-                debugLog("F0 $m 已就绪")
-            } catch (e: Throwable) {
-                f0Loaded.remove(m)
-                debugLog("F0 加载失败: $e")
-            } finally {
-                f0Loading[m] = false
-            }
-        }
+        debugLog("UNSUPPORTED: F0 preloader '$m' belonged to Python/Chaquopy; native engine loads its selected F0 path at start")
     }
 
     /** 解析调试参数面板(非法输入回默认值)。 */
@@ -2771,16 +2746,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         prot = _debugProt.value.toFloatOrNull() ?: 0.4f,
     )
 
-    /** 通用后台跑 Python 自检:日志前缀 + 结果标签。 */
     private fun runPy(tag: String, resTag: String, block: () -> String) {
-        debugLog("$tag (profile=${_debugProfile.value})…")
-        viewModelScope.launch {
-            try {
-                debugLog("$resTag: " + withContext(Dispatchers.IO) { block() })
-            } catch (e: Throwable) {
-                debugLog("PY FAIL: $e")
-            }
-        }
+        debugLog("$resTag: UNSUPPORTED — $tag used the retired Python/Chaquopy runtime")
     }
 
     /** 设备兼容性检测(调试页版,结果进日志流)。 */
@@ -2818,95 +2785,27 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** 3 模型全检。 */
-    fun runAllModels() = runPy("3 模型全检", "RESULT_ALL") { core.pySelfTestAll(_debugProfile.value) }
+    fun runAllModels() = runPy("3 模型全检", "RESULT_ALL") { "UNSUPPORTED: Python/Chaquopy was removed in M3" }
 
     /** 全链路自检。 */
-    fun runFullChain() = runPy("全链路", "RESULT_FULL") { core.pySelfTestFull(_debugProfile.value) }
+    fun runFullChain() = runPy("全链路", "RESULT_FULL") { "UNSUPPORTED: Python/Chaquopy was removed in M3" }
 
     /** ② 拆分测速(z_producer + dec_short 滑窗)。 */
-    fun runRoute2() = runPy("② 拆分测速", "RESULT_ROUTE2") { core.pySelfTestRoute2(_debugProfile.value) }
+    fun runRoute2() = runPy("② 拆分测速", "RESULT_ROUTE2") { "UNSUPPORTED: Python/Chaquopy was removed in M3" }
 
     /** iSTFT dec 块级流式自测。 */
-    fun runRoute2Istft() {
-        val f0m = _debugF0.value
-        val br = _debugBrightness.value / 100f
-        runPy("iSTFT 拆分测速 (f0=$f0m b=$br)", "RESULT_ROUTE2_ISTFT") {
-            core.pySelfTestRoute2Istft(_debugProfile.value, f0m, br)
-        }
-    }
+    fun runRoute2Istft() = runPy("iSTFT 拆分测速", "RESULT_ROUTE2_ISTFT") { "UNSUPPORTED: Python/Chaquopy was removed in M3" }
 
     /** M2 内存链路验证(process_audio vs PC 参考)。 */
-    fun runLiveIo() = runPy("内存链路验证", "RESULT_LIVE") { core.pySelfTestLiveIo(_debugProfile.value) }
+    fun runLiveIo() = runPy("内存链路验证", "RESULT_LIVE") { "UNSUPPORTED: Python/Chaquopy was removed in M3" }
 
-    /** 模拟实时:参考音频 → 实时链路 → AudioTrack 播放(40k)。 */
     fun runSim() {
-        val p = params()
-        val f0m = _debugF0.value
-        debugLog("模拟实时:参考音频→实时链路→播放 key=%d rms=%.2f idx=%.2f prot=%.2f f0=%s"
-            .format(p.key, p.rms, p.idx, p.prot, f0m))
-        viewModelScope.launch {
-            try {
-                val outBytes = withContext(Dispatchers.IO) {
-                    core.pyProcessStreamV2Ref(_debugProfile.value, p.key, p.rms, p.idx, p.prot, f0m)
-                }
-                val outF = FloatArray(outBytes.size / 4)
-                java.nio.ByteBuffer.wrap(outBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                    .asFloatBuffer().get(outF)
-                playFloatPcm(outF)
-                debugLog("模拟播放 %d samples @40k (%.2fs)".format(outF.size, outF.size / 40000.0))
-            } catch (e: Throwable) {
-                debugLog("SIM FAIL: $e")
-            }
-        }
+        debugLog("UNSUPPORTED: M2 Python simulation path was retired; run the native engine with a stream-qdq role instead")
     }
 
-    /** M2 实时:录音 2.24s(16k)→ 变声 → AudioTrack 播放(40k)。调用前需已授权麦克风。 */
+    /** Legacy Python live-record/process/play diagnostic is unavailable after M3. */
     fun runLive() {
-        val p = params()
-        val f0m = _debugF0.value
-        debugLog("实时:录音→变声→播放 key=%d rms=%.2f idx=%.2f prot=%.2f f0=%s"
-            .format(p.key, p.rms, p.idx, p.prot, f0m))
-        viewModelScope.launch {
-            try {
-                val outBytes = withContext(Dispatchers.IO) {
-                    val sr = 16000
-                    val n = 35840   // 2.24s
-                    val minBuf = android.media.AudioRecord.getMinBufferSize(
-                        sr, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_FLOAT)
-                    val rec = android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC, sr,
-                        android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_FLOAT,
-                        minBuf * 2)
-                    if (rec.state != android.media.AudioRecord.STATE_INITIALIZED) {
-                        return@withContext ByteArray(0)
-                    }
-                    rec.startRecording()
-                    val buf = FloatArray(n)
-                    var rd = 0
-                    while (rd < n) {
-                        val r = rec.read(buf, rd, n - rd, android.media.AudioRecord.READ_BLOCKING)
-                        if (r > 0) rd += r else break
-                    }
-                    rec.stop(); rec.release()
-                    debugLog("录音完成 $rd samples")
-                    if (rd < n) return@withContext ByteArray(0)
-                    val inBytes = ByteArray(n * 4)
-                    java.nio.ByteBuffer.wrap(inBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                        .asFloatBuffer().put(buf)
-                    core.pyProcessAudio(_debugProfile.value, inBytes, p.key, p.rms, p.idx, p.prot, f0m)
-                }
-                if (outBytes.isEmpty()) {
-                    debugLog("LIVE FAIL: 录音不足或处理失败")
-                    return@launch
-                }
-                val outF = FloatArray(outBytes.size / 4)
-                java.nio.ByteBuffer.wrap(outBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                    .asFloatBuffer().get(outF)
-                playFloatPcm(outF)
-                debugLog("变声播放 %d samples @40k (%.2fs)".format(outF.size, outF.size / 40000.0))
-            } catch (e: Throwable) {
-                debugLog("LIVE FAIL: $e")
-            }
-        }
+        debugLog("UNSUPPORTED: M2 Python live diagnostic was retired; use the native 48kHz preview path")
     }
 
     /** 播放 40k float PCM(AudioTrack MODE_STATIC)。 */
@@ -2926,29 +2825,10 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         tr.play()
     }
 
-    /** 每块处理耗时自测：合成音频推入测稳态 T_proc，结果持久化。
-     *
-     *  【v223.3 / M3】口径纠正：这个数**不是端到端延迟**，
-     *  只是「每块推理要多久」。设置页标题已改成"端到端延迟"，
-     *  因此这里结果不再写进 `latency_measured_ms`（那会被当成端到端显示）。
-     *  想显示端到端，必须先有 M2 的脉冲回环测量。
-     *  测延迟固定 idx=0(纯 NPU T_proc,不依赖索引资源)。 */
+    /** Native perf snapshot replaces the old synthetic-input Python timing test. */
     fun runLatencyTest() {
-        val p = params()
-        debugLog("测每块处理耗时 (key=${p.key} rms=%.2f idx=0 prot=%.2f)…".format(p.rms, p.prot))
-        viewModelScope.launch {
-            try {
-                val ms = withContext(Dispatchers.IO) {
-                    core.pyStreamCreate(_debugProfile.value, p.key, p.rms, 0f, p.prot, 64, 12)
-                    core.pyStreamMeasureLatency()
-                }
-                // 【v223.3 / M3】写独立键，不再冒充端到端延迟。
-                core.prefs.edit().putString("block_proc_ms", "%.0f".format(ms)).apply()
-                debugLog("实测每块处理耗时 = %.0f ms（不含模型前瞻与音频缓冲，不是端到端延迟）".format(ms))
-            } catch (e: Throwable) {
-                debugLog("测每块处理耗时失败: $e")
-            }
-        }
+        refreshNativePerf()
+        _notice.value = AppAudioPreview.nativePerf() ?: "原生引擎未运行，暂无性能统计"
     }
 
     /**
@@ -3618,63 +3498,21 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // 引擎每块耗时明细（gen 是否真的走 HTP，看这里）
-                // 【v0.3.4 流畅度】pyOnnxInfo() 是跨语言调用（Kotlin → Chaquopy → Python），
-                // 实测有 1~5ms 抖动。原来在默认 Main 上下文里每秒调一次，
-                // 会让总线页每秒出现一次细微掉帧。搬到 IO。
-                //
-                // 【P1-A】不能再裸调 pyOnnxInfo()：
-                //   它是读 Python 模块级全局（_ROLE / _BLOCK_FAILS…），
-                //   与生产 worker 的 push 并发时可能读到半更新状态；
-                //   更关键的是它绕过了 pyLock，破坏"同一时刻只有一个线程在 Python 里"。
-                //   现在借**当前生产会话自己的 sid** 走 withPy 双重 owner 校验：
-                //   · 有会话 → 在 pyLock 内读，与 push 严格串行
-                //   · 无会话 → 直接跳过，保留上一次显示的 _engineDetail（不裸查全局）
-                //   · 会话刚被取代 → withPy 返回 null，同样跳过
-                //   绝不为了读诊断信息而碰/reset Python 状态。
+                // Engine status is the native perf telemetry (no legacy Python diagnostics).
                 var rawInfo = "—"
-                // 【P1-A】必须搬到 IO：withOwnerPy 会真实抢 pyLock，
-                // 而 push 一次持有它长达 ~0.64s（一个推理块）。
-                // 在当前（Main）上下文里等锁 = 每秒卡一次主线程。
-                val info = withContext(Dispatchers.IO) {
-                    PreviewSession.withOwnerPy { core.pyOnnxInfo() }
-                }
-                if (info != null && info.isNotEmpty()) {
+                val info = AppAudioPreview.nativePerf()
+                if (!info.isNullOrEmpty()) {
                     rawInfo = info
-                    _engineDetail.value = rawInfo.substringAfter("块数=", "—")
-                    // 【v223.3 / P1】解析引擎自报的参数生效状态。
-                    // 用 indexOf 而非 split，避免状态串里其他字段含同样字样时误判。
-                    rawInfo.indexOf("index_loaded=1").let { _indexLoaded.value = it >= 0 }
-                    rawInfo.indexOf("prot_effective=1").let { _protEffective.value = it >= 0 }
-                    // 【v236 / A5】音频边界错误：直接取自 engineInfo，不做二次推导。
-                    audioErrField(rawInfo).let { (n, last) ->
-                        _audioErrCount.value = n
-                        _audioErrLast.value = last
-                    }
-                    // 【v224 / R2】解析执行路径三字段。
-                    // 失败原因优先级：ctx_ok 不全 → 缺哪个 ctx；否则看 mode 里是否 CPU。
-                    _engineMode.value = modeField(rawInfo).takeIf { it != "?" }
-                    val f0 = f0BackendField(rawInfo)
-                    _f0Backend.value = f0.first
-                    _f0BackendReason.value = f0.second
-                    _engineCtxOk.value = ctxOkField(rawInfo).trim('"').takeIf { it != "null" }
-                    _engineFailReason.value = run {
-                        val cs = _engineCtxOk.value
-                        if (cs != null) {
-                            val p = cs.split('/')
-                            val ok = p.getOrNull(0)?.toIntOrNull() ?: 0
-                            val tot = p.getOrNull(1)?.toIntOrNull() ?: 0
-                            if (tot > 0 && ok < tot) {
-                                // 从 ctx_ok=3/4 [hubert:OK/764ms,fromhar:FAIL/528ms] 里
-                                // 找出 FAIL 的那个名字
-                                val m = Regex("\\[([^\\]]*FAIL[^\\]]*)\\]").find(rawInfo)
-                                val names = m?.groupValues?.getOrNull(1)
-                                    ?.split(',')?.filter { it.contains("FAIL") }
-                                    ?.joinToString(", ") { it.substringBefore(':') }
-                                if (!names.isNullOrBlank()) "缺 $names" else "有 ctx 未加载"
-                            } else null
-                        } else null
-                    }
+                    _engineDetail.value = rawInfo
+                    _indexLoaded.value = null
+                    _protEffective.value = null
+                    _engineMode.value = rawInfo.substringAfter("backend:", "ORT").substringBefore(';')
+                    _f0Backend.value = core.prefs.getString("f0_backend", "rmvpe") ?: "rmvpe"
+                    _f0BackendReason.value = null
+                    _engineCtxOk.value = null
+                    _engineFailReason.value = null
+                    _audioErrCount.value = null
+                    _audioErrLast.value = ""
                 } else if (!AppAudioPreview.isRunning()) {
                     _engineDetail.value = "—"
                     _indexLoaded.value = null
@@ -3748,9 +3586,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 // 写到 /sdcard/RVC_UI_Audit/block_timings.jsonl，一行一次快照，
                 // 用户跑 2 分钟后可直接算 p50/p95 与劣化曲线。
                 if (com.rvc.app.BuildConfig.DEBUG) {
-                    val tj = withContext(Dispatchers.IO) {
-                        PreviewSession.withOwnerPy { core.pyOnnxBlockTimingsJson() }
-                    }
+                    val tj: String? = null // Native block timings are surfaced through perf(); no Python JSON feed remains.
                     if (tj != null && tj != "[]") {
                         withContext(Dispatchers.IO) {
                             runCatching {

@@ -42,22 +42,24 @@
 | androidx.lifecycle:lifecycle-viewmodel-compose | AndroidX | Apache-2.0 | ViewModel + Compose 集成 |
 | androidx.navigationevent:navigationevent-compose | AndroidX | Apache-2.0 | Overlay 组件返回事件分发 |
 | Compose Multiplatform(org.jetbrains.compose) | JetBrains | Apache-2.0 | Compose 运行时/基础组件(1.11.1) |
-| numpy | NumPy 项目 | BSD-3-Clause | Python 运行时数组计算 |
-| Chaquopy 运行时 | chaquo/chaquopy | MIT | Python 嵌入运行时 |
 | ONNX Runtime | microsoft/onnxruntime | MIT | `libonnxruntime.so` |
 | LLVM libc++ | LLVM 项目 | Apache-2.0 + LLVM 例外 | `libc++.so` |
 | Android 平台库(AOSP) | Android Open Source Project | Apache-2.0 | libbase / cutils / hardware / hidl / log / utils 等 |
-| Qualcomm QNN/HTP 运行时 | Qualcomm | 专有(QTI AI Stack License) | libQnnHtp* / libQnnSystem / assets/hexagon-v69/*(来自 QNN SDK) |
-| Qualcomm vendor 依赖 | Qualcomm QNN SDK | 专有(QTI AI Stack License) | libcdsprpc / libqti_dsp / libvmmem(来自 QNN SDK lib/aarch64-android,非设备镜像提取) |
-| Kotlin 标准库 | JetBrains | Apache-2.0 | 随 APK |
-| libgsv_qnn.so | 本项目 | GPL-3.0 | 自有 QNN 推理封装 |
+## Qualcomm QNN 运行时（Qualcomm AI Stack License，按需外部下载）
 
-> **Qualcomm 分发说明**:
-> - `libQnnHtp*`、`libQnnSystem`、`assets/hexagon-v69/*` 来自 **QNN SDK**,受 **QTI AI Stack License** 约束。该许可**允许以对象码形式、作为应用的一部分分发/再许可**,但**禁止单独分发**;同时不得反编译/移除版权声明,并需遵守出口管制等条款。
-> - **Hexagon SDK(社区版)** 是另一份更严格的协议,明确禁止再分发;本项目分发物中的 hexagon-v69 文件来自 QNN SDK 而非 Hexagon SDK。
-> - 本 APK 打包的 `libcdsprpc.so`、`libqti_dsp.so`、`libvmmem.so` 均来自 **QNN SDK**(与 SDK 哈希一致),受 **QTI AI Stack License** 覆盖,允许作为应用一部分分发/再许可。
-> - **不打包**从其他设备镜像提取的 vendor 库(如 /vendor/lib64/libcdsprpc.so 等),此类文件再分发许可不明。
-> - 完整清单以构建配置为准,若有遗漏以各依赖自带许可证为准。
+- M3 从 APK 移除了 14 个 Qualcomm QNN 专有 `.so`（HTP、System 与各架构 skel/stub）；另移除 WhaleVC 自有 GPL `libgsv_qnn.so`。Release 包均不应包含这些库。
+- QNN 2.42.0 仅在用户明确同意 Qualcomm AI Stack License 后，通过 `QnnPack` 从官方 Maven Central 坐标或公开镜像按需下载，并逐文件 SHA-256 校验；QNN 二进制不由 WhaleVC 仓库托管。
+- 用户未同意或未下载时，原生推理使用 ONNX Runtime CPU。许可证：https://softwarecenter.qualcomm.com/api/download/software/licenses/ai_model_hub/v1/LICENSE.pdf。
+- 本 APK 保留 `libonnxruntime.so`、`libonnxruntime4j_jni.so`、`librnnoise.so` 与运行所需支持库；RNNoise 是原有组件，M3 不改变其实现。
+
+## M3 按需下载的基础模型（不随 APK 分发）
+
+- `hubert_dyn8.onnx`（SHA-256 `a2e68d92b6f172c5bbffcae0c957c21e2edfd638f91bd1833ecdd6c176f65cd0`）：第三方按需下载；权重来源随 RVC/ContentVec 社区生态，使用前请确认授权。其权重许可尚未核实，**不标注 MIT**。
+- `rmvpe_q8.onnx`（SHA-256 `ef3d4ffedb4da891b5535c055211d39918fd45839159191e7588c847bbb84129`）：资产归档记录为 RVC 上游 MIT，下载后校验 SHA-256。
+- `fcpe_q8.onnx`（SHA-256 `46c0e81a0d115e068f49df8d957fb29cc19d7e101b23013ce933e190de84f7e6`）：资产归档记录为 CN_ChiTu MIT（LICENSE-FCPE）。
+- `hubert-feat9-v1.onnx`（SHA-256 `8b7b62da634853c0ece834336509aa549070ddec1f9c1a53bceb7008f47cf53c`）：目前无公开下载地址；v1 角色缺失该特征头时给出友好错误并拒绝启动，该权重不随 APK 分发。
+
+| Kotlin 标准库 | JetBrains | Apache-2.0 | 随 APK |
 
 ## 端上原版 .pth + .index 直导（M2）
 

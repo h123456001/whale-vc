@@ -100,10 +100,10 @@
 
 ```
 android/                    Android App 工程
-  app/src/main/java/...      Kotlin：Compose 界面、音频采集、注入仲裁、引擎桥接
-  app/src/main/python/       Python：RVC 推理管线（onnx_role.py）、索引、后处理
-  app/src/main/assets/       APK 内置资源（注入 helper DEX、测试素材）
-  app/src/main/jniLibs/      预编译原生库（ORT / QNN）
+  app/src/main/java/...      Kotlin：Compose 界面、48 kHz 原生流式引擎、音频采集与注入仲裁
+  app/src/main/assets/       APK 内置资源（PTH 转换模板、注入 helper DEX）
+  app/src/debug/assets/      仅 Debug 使用的测试素材
+  app/src/main/jniLibs/      ORT / RNNoise 及系统支撑库；不包含 Qualcomm QNN 专有库
 model-builder/              RVC 模型转换 / 打包工具
 tools/                      开发与验证工具（对拍、基准、部署脚本）
 docs/                       审计与实验记录
@@ -115,8 +115,9 @@ docs/                       审计与实验记录
 |---|---|
 | JDK | 17+ |
 | Android SDK | compileSdk 37 |
-| Gradle / AGP | 8.14 / 8.13（仓库自带 wrapper） |
-| Chaquopy Python | 3.12 |
+| Gradle / AGP | 8.14.4 / 8.13（仓库自带 wrapper） |
+| ONNX Runtime Java | 1.22.0（仓库内置） |
+| Qualcomm QNN | 可选：用户同意许可后通过 QnnPack 按需下载，不随 APK/Gradle 依赖捆绑 |
 
 ```bash
 cd android
@@ -140,10 +141,11 @@ cd android
 - 感谢**蓝色大肥鱼（DeepSeek）**的辛勤付出——本项目大量代码、调试与验证工作由其协助完成。
 - RVC 推理/训练代码来自 [RVC-Project](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)（MIT），完整第三方许可见 `THIRD_PARTY_NOTICES.md`。
 - M1 Shizuku 免 Root 单向 `TX_LIVE_PUSH` 注入子集移植自 [MicMask](https://github.com/Taocrypt/MicMask)（GPL-3.0，commit `705e5505a9edf8bf9796493b2a8a914689ae496d`）；免 Root shell 身份由 [Shizuku](https://github.com/RikkaApps/Shizuku) API / Provider 13.1.5（Apache-2.0）提供。
-- **M2 端上 .pth 直导**：移植自 [MicMask](https://github.com/Taocrypt/MicMask)
-  （GPL-3.0，commit `705e5505a9edf8bf9796493b2a8a914689ae496d`）的 `.pth` 直导链
-  （`PthImport` / `MiniZip` / `FaissImport` / `PthConvert` / `PthInstall` / `ModelCheck`）与 `pthkit.zip` 转换模板，
-  思路借鉴 [mobile-rvc](https://github.com/nasuiyile/mobile-rvc)（MIT）；感谢 Taocrypt 与 nasuiyile。
+- **M3 原生流式引擎（PR #68）**：实时推理迁移到 Kotlin + ONNX Runtime，端到端 48 kHz，hop 档位为标准 300 ms / 省电 500 ms / 高级 250 ms；拼接默认 FIXED_FADE，SOLA2 为可选实验模式。
+- M3 移除 Chaquopy/Python 推理运行时与 APK 内 14 个 Qualcomm QNN 专有 `.so`；QNN 2.42.0 仅在用户明确同意 Qualcomm AI Stack License 后由 QnnPack 从官方 Maven 坐标按需下载并 SHA-256 校验。RNNoise 降噪保留。
+- HuBERT/ContentVec、RMVPE、FCPE 等基础权重不随 APK 分发；权重来源与 SHA 按 `THIRD_PARTY_NOTICES.md` 标注，使用前请确认授权。
+- M2 `stream-qdq` 角色由原生引擎消费；旧版角色保留并标注不兼容，需重新导入 `.pth`。
+- **M2 端上 .pth 直导**：移植自 [MicMask](https://github.com/Taocrypt/MicMask)（GPL-3.0，commit `705e5505a9edf8bf9796493b2a8a914689ae496d`）的 `.pth` 直导链（`PthImport` / `MiniZip` / `FaissImport` / `PthConvert` / `PthInstall` / `ModelCheck`）与 `pthkit.zip` 模板；思路借鉴 [mobile-rvc](https://github.com/nasuiyile/mobile-rvc)（MIT）。感谢 Taocrypt 与 nasuiyile。
 - 参考与借鉴：
   - [mobile-rvc](https://github.com/nasuiyile/mobile-rvc)：对拍方法论、防漏音策略（MIT）
   - [MicMask](https://github.com/Taocrypt/MicMask)：断流软处理、热切换思路
