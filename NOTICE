@@ -4,6 +4,11 @@ RVC App - 实时变声机架
 本项目包含来自 GlassMic (https://github.com/Xposed-Modules-Repo/io.mo.glassmic)
 的代码,该部分以 GNU General Public License v3.0 (GPL-3.0) 授权。
 
+MicMask Shizuku 注入链（M1）
+----------------------------
+本项目 `com.rvc.app.inject` 包内的单向 TX_LIVE_PUSH 注入服务、shell 拉起、记忆门与环形缓冲代码移植自 MicMask（https://github.com/Taocrypt/MicMask，commit 705e5505a9edf8bf9796493b2a8a914689ae496d，版本 2.1.4-alpha.2），该部分以 GPL-3.0 授权。移植范围仅限单向注入子集，不含真麦采集、shell 内推理、传音与进程内供音；各移植文件头注明来源与 SHA。
+Shizuku API 与 Provider（dev.rikka.shizuku:api:13.1.5、provider:13.1.5）由 RikkaApps 以 Apache-2.0 授权。
+
 GlassMic 版权声明(按 GPL-3.0 要求保留):
   GlassMic - 虚拟麦克风与 Android 音频链路测试模块
   (c) GlassMic 作者及贡献者,仓库见上方链接。

@@ -139,6 +139,7 @@ cd android
 
 - 感谢**蓝色大肥鱼（DeepSeek）**的辛勤付出——本项目大量代码、调试与验证工作由其协助完成。
 - RVC 推理/训练代码来自 [RVC-Project](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI)（MIT），完整第三方许可见 `THIRD_PARTY_NOTICES.md`。
+- M1 Shizuku 免 Root 单向 `TX_LIVE_PUSH` 注入子集移植自 [MicMask](https://github.com/Taocrypt/MicMask)（GPL-3.0，commit `705e5505a9edf8bf9796493b2a8a914689ae496d`）；免 Root shell 身份由 [Shizuku](https://github.com/RikkaApps/Shizuku) API / Provider 13.1.5（Apache-2.0）提供。
 - 参考与借鉴：
   - [mobile-rvc](https://github.com/nasuiyile/mobile-rvc)：对拍方法论、防漏音策略（MIT）
   - [MicMask](https://github.com/Taocrypt/MicMask)：断流软处理、热切换思路

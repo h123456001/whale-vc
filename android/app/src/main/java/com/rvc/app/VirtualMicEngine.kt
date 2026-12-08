@@ -7,6 +7,11 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
+import com.rvc.app.inject.BinderInjectSink
+import com.rvc.app.inject.InjectMode
+import com.rvc.app.inject.MicInjectSink
+import com.rvc.app.inject.TcpInjectSink
+import com.rvc.app.inject.WhaleShizukuLauncher
 
 /**
  * 虚拟声卡注入引擎（真机验证版）。
@@ -125,6 +130,11 @@ object VirtualMicEngine {
     @Volatile private var tracks: List<AudioTrack> = emptyList()
     @Volatile private var registered = false
     @Volatile var lastError: String? = null
+    /** 当前注入模式：默认 ROOT，保持 M1 合入前行为；可由用户显式切换。 */
+    @Volatile var currentMode: InjectMode = InjectMode.ROOT
+    @Volatile private var currentSink: MicInjectSink? = null
+    @Volatile private var currentGen: Int = 0
+    @Volatile private var cachedAppCtx: Context? = null
 
     /**
      * 注入通道是否**此刻真的**能把声音送到目标应用。
@@ -143,7 +153,10 @@ object VirtualMicEngine {
     @Volatile var comfortNoiseEnabled: Boolean = false
     private val comfortNoise: InjectComfortNoise = InjectComfortNoise(-60.0)
 
-    fun isRunning(): Boolean = registered && sinkStream != null
+    /** ROOT 判据由 TcpInjectSink.isRunning() -> isTcpReady() 读取，避免互调递归。 */
+    internal fun isTcpReady(): Boolean = registered && sinkStream != null
+
+    fun isRunning(): Boolean = registered && (currentSink?.isRunning() == true)
 
     /** 诊断日志：写到 filesDir/vmic_diag.log，外部 root 可直接 cat。 */
     private var diagDir: String? = null
@@ -226,6 +239,8 @@ object VirtualMicEngine {
      * 十几秒的 su 清场永远在锁外执行。
      */
     private val life = HelperGen()
+    /** Serializes owner claims against detached cleanup so a new start cannot race an older release. */
+    private val lifecycleCleanupLock = Any()
 
     /**
      * 领一个新代际并成为 owner。
@@ -458,6 +473,7 @@ object VirtualMicEngine {
         onState: (ok: Boolean, err: String?, cancelled: Boolean) -> Unit,
     ) {
         RvcDiagnostics.record("VirtualMicEngine.startHelper targets=${targets.size}")
+        cachedAppCtx = ctx.applicationContext
         // ============ 【v0.4.10a / P1-C】代际生命周期的正确顺序 ============
         //
         // 旧实现（v0.4.4 → v0.4.9a，100% 必现的死锁式 bug）：
@@ -478,12 +494,26 @@ object VirtualMicEngine {
         //   ①之后 ownerGen 已经是 0，并发的 release() 读到 0 直接 no-op（见 release 实现），
         //   根本不会把目标指到我们即将创建的新代际上。真正会误杀新代际的是
         //   「先领号再 cleanup」——那才是旧代码的写法。
-        val gen = life.beginAfterCleanup { stale ->
-            cleanupDetached(stale, reason = "startHelper 前置清场")
+        val gen = synchronized(lifecycleCleanupLock) {
+            val g = life.beginAfterCleanup { stale ->
+                val staleSink = currentSink
+                val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
+                if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
+                cleanupDetached(stale, reason = "startHelper 前置清场", expectedBinder = staleBinder)
+            }
+            synchronized(this) {
+                if (life.isOwner(g)) {
+                    cachedAppCtx = ctx.applicationContext
+                    lastError = null
+                    diagDir = ctx.filesDir?.absolutePath
+                    currentMode = InjectMode.ROOT
+                    currentSink = null
+                    currentGen = g
+                    RvcResampler.reset()
+                }
+            }
+            g
         }
-        lastError = null
-        diagDir = ctx.filesDir?.absolutePath
-        RvcResampler.reset()
 
         // 每个请求一张"终态只发一次"的票（见 finishStart）
         val ticket = life.newTicket(gen)
@@ -866,7 +896,16 @@ object VirtualMicEngine {
                         'I'.code.toByte(), 'C'.code.toByte(), 1))
                     sinkStream?.flush()
                 }.onFailure { throw IllegalStateException("VMIC 握手写失败: $it") }
-                registered = true
+                val committed = synchronized(lifecycleCleanupLock) {
+                    if (!life.isOwner(gen)) false else synchronized(this) {
+                        currentSink = TcpInjectSink(gen)
+                        currentGen = gen
+                        currentMode = InjectMode.ROOT
+                        registered = true
+                        true
+                    }
+                }
+                if (!committed) throw IllegalStateException(ERR_SUPERSEDED)
                 diag("helper READY presets=${presetList(targets)} tcp=$port gen=$gen")
                 WhaleVcTileService.requestSync(ctx)
                 ok = true
@@ -885,6 +924,106 @@ object VirtualMicEngine {
             // onState 永不执行 → _injectOpening 永不复位 → 开关永久禁用。
             finishStart(gen, ticket, ok, err, cancelled, onState)
         }, "vmic-start").start()
+    }
+
+    /** Shizuku shell 注入入口；所有清场与代际领号通过 HelperGen.beginAfterCleanup 原子排序。 */
+    fun startShizuku(
+        ctx: Context,
+        targets: List<Target>,
+        uids: IntArray = IntArray(0),
+        onState: (ok: Boolean, err: String?, cancelled: Boolean) -> Unit,
+    ) {
+        val appCtx = ctx.applicationContext
+        cachedAppCtx = appCtx
+        Thread({
+            val gen = synchronized(lifecycleCleanupLock) {
+                val g = life.beginAfterCleanup { stale ->
+                    val staleSink = currentSink
+                    val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
+                    if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
+                    cleanupDetached(stale, "startShizuku 前置清场", expectedBinder = staleBinder)
+                }
+                synchronized(this) {
+                    if (life.isOwner(g)) {
+                        currentSink = null
+                        currentGen = g
+                        currentMode = InjectMode.SHIZUKU
+                        registered = false
+                        lastError = null
+                        RvcResampler.reset()
+                    }
+                }
+                g
+            }
+            val gateErr = WhaleShizukuLauncher.gateBlockedReason(appCtx)
+            if (gateErr != null) {
+                if (!cleanupHelper(gen, "Shizuku 记忆门拒绝")) {
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
+                lastError = gateErr
+                onState(false, gateErr, false)
+                return@Thread
+            }
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val result = java.util.concurrent.atomic.AtomicReference<String?>("连接注入服务失败")
+            WhaleShizukuLauncher.ensureBound(appCtx, onReady = { result.set(null); latch.countDown() }, onFail = { result.set(it); latch.countDown() })
+            if (!latch.await(40, java.util.concurrent.TimeUnit.SECONDS)) result.set("注入服务连接超时")
+            val bindErr = result.get()
+            val boundToken = if (bindErr == null) WhaleShizukuLauncher.currentBinderToken() else null
+            if (bindErr != null) {
+                if (!cleanupHelper(gen, "Shizuku bind 失败")) {
+                    stopBinderIfUnowned(gen, appCtx, boundToken)
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
+                lastError = bindErr
+                onState(false, bindErr, false)
+                return@Thread
+            }
+            if (!life.isOwner(gen)) { onState(false, ERR_SUPERSEDED, true); return@Thread }
+            if (boundToken == null) {
+                if (!cleanupHelper(gen, "Shizuku Binder token 丢失")) {
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
+                lastError = "注入服务连接已断开"
+                onState(false, lastError, false)
+                return@Thread
+            }
+            val auto = uids.isEmpty()
+            val presets = (targets.ifEmpty { DEFAULT_TARGETS }).map { it.preset }.toIntArray()
+            val armErr = WhaleShizukuLauncher.arm(uids, auto, 60_000L, presets, boundToken)
+            if (armErr != null) {
+                if (!cleanupHelper(gen, "Shizuku arm 失败")) {
+                    onState(false, ERR_SUPERSEDED, true)
+                    return@Thread
+                }
+                if (com.rvc.app.inject.ShellRouteGate.isRoutingErr(armErr)) WhaleShizukuLauncher.rememberShellNoRoute(appCtx)
+                lastError = armErr
+                onState(false, armErr, false)
+                return@Thread
+            }
+            var ownerAfterArm = false
+            val started = synchronized(lifecycleCleanupLock) {
+                ownerAfterArm = life.isOwner(gen)
+                if (!ownerAfterArm) false
+                else synchronized(this) {
+                    currentSink = BinderInjectSink(WhaleShizukuLauncher, gen)
+                    currentGen = gen
+                    currentMode = InjectMode.SHIZUKU
+                    registered = true
+                    lastError = null
+                    true
+                }
+            }
+            if (!started) {
+                stopBinderIfUnowned(gen, appCtx, boundToken)
+                onState(false, ERR_SUPERSEDED, true)
+                return@Thread
+            }
+            onState(true, null, false)
+        }, "vmic-shizuku-start").apply { isDaemon = true; start() }
     }
 
     /** 同步版（会阻塞）——只允许在后台线程调用，禁止主线程。 */
@@ -958,18 +1097,15 @@ object VirtualMicEngine {
      * @param reason 仅用于诊断日志
      * @return true = 真的执行了清理；false = 旧代际请求，已丢弃
      */
-    private fun cleanupHelper(gen: Int, reason: String = ""): Boolean {
-        // 第一步：原子地"认领"这次清理。认领失败说明我们是旧代际 → 立即返回，
-        // 绝不碰 helperProc / sinkStream / stop / status / log 任何一个。
-        // 【P1-C】认领委托给 HelperGen.claim()：判断与让位在同一个临界区内完成，
-        // 消除"判断 gen == owner 与置 0 之间"的 TOCTOU 窗口。
-        val claimed = life.claim(gen)
-        if (!claimed) {
+    private fun cleanupHelper(gen: Int, reason: String = ""): Boolean = synchronized(lifecycleCleanupLock) {
+        // Claim and resource cleanup are serialized against beginAfterCleanup to prevent a
+        // successor owner from being created before this generation finishes detached cleanup.
+        if (!life.claim(gen)) {
             diag("cleanup 已丢弃（旧代际 gen=$gen owner=${life.currentOwner} ${reason}）")
-            return false
+            return@synchronized false
         }
         cleanupDetached(gen, reason)
-        return true
+        true
     }
 
     /**
@@ -979,11 +1115,22 @@ object VirtualMicEngine {
      * 置 0，因此此刻没有任何并发者能把清理目标指到自己身上。
      * 这里绝不再读 ownerGen 做判断 —— 那是竞态的入口。
      */
-    private fun cleanupDetached(gen: Int, reason: String = "") {
+    private fun cleanupDetached(gen: Int, reason: String = "", expectedBinder: android.os.IBinder? = null) {
         // 从这里开始才是"当前会话独占"的清理区。
         val wasRegistered = registered
         val streamToFlush = sinkStream
+        val oldSink = currentSink
+        val oldMode = if (currentGen == gen) currentMode else InjectMode.NORMAL
         registered = false
+        if (currentGen == gen) { currentSink = null; currentGen = 0; currentMode = InjectMode.NORMAL }
+        if (oldSink !is TcpInjectSink) runCatching { oldSink?.release(gen) }
+        if (oldMode == InjectMode.SHIZUKU) {
+            val appCtx = cachedAppCtx
+            if (appCtx != null) {
+                if (expectedBinder != null) runCatching { WhaleShizukuLauncher.stopIfSameBinder(appCtx, expectedBinder) }
+                else runCatching { WhaleShizukuLauncher.stop(appCtx) }
+            }
+        }
         // 【P1-D】helper 一死，它报告的轨数就失效了。
         // 不重置的话，UI 会拿着上一轮的 "N 条注入轨" 继续显示，
         // 而实际一条都没有 —— 又是一个"假状态"。
@@ -1054,13 +1201,18 @@ object VirtualMicEngine {
         // 旧写法是两步：先 synchronized 判断 ownerGen != 0，出了临界区再 synchronized
         // 读 ownerGen —— 中间那段窗口里新会话可能刚 beginSession()，于是第二次读到的
         // 是**新代际**，release 就会把刚起来的新 helper 杀掉。合并成一次读即消除该窗口。
-        val g = synchronized(this) {
-            val cur = life.currentOwner
-            if (cur == 0) {
-                // 无存活会话：顺手把可能残留的写端清掉（不是生命周期操作，无副作用）
-                registered = false
-                runCatching { sinkStream?.close() }
-                sinkStream = null
+        val g = synchronized(lifecycleCleanupLock) {
+            val cur = synchronized(this) {
+                val owner = life.currentOwner
+                if (owner == 0) {
+                    registered = false
+                    runCatching { sinkStream?.close() }
+                    sinkStream = null
+                }
+                owner
+            }
+            if (cur == 0 && currentMode == InjectMode.SHIZUKU) {
+                (ctx ?: cachedAppCtx)?.let { runCatching { WhaleShizukuLauncher.stop(it) } }
             }
             cur
         }
@@ -1069,9 +1221,41 @@ object VirtualMicEngine {
             if (ctx != null) WhaleVcTileService.requestSync(ctx)
             return
         }
-        cleanupHelper(g, reason = "release")
+        releaseIfOwner(g, ctx)
         if (ctx != null) WhaleVcTileService.requestSync(ctx)
     }
+
+    /** Release only if this generation atomically claims the lifecycle owner. */
+    fun releaseIfOwner(gen: Int, ctx: Context? = null): Boolean = synchronized(lifecycleCleanupLock) {
+        val sink = currentSink
+        val mode = currentMode
+        if (currentGen != gen || !life.claim(gen)) {
+            diag("releaseIfOwner 已丢弃（旧代际 gen=$gen owner=${life.currentOwner} currentGen=$currentGen）")
+            return@synchronized false
+        }
+        if (mode == InjectMode.SHIZUKU) runCatching { sink?.flushSilence() }
+        if (ctx != null) cachedAppCtx = ctx.applicationContext
+        cleanupDetached(gen, "releaseIfOwner")
+        if (currentSink === sink) { currentSink = null; currentGen = 0; currentMode = InjectMode.NORMAL }
+        if (sink !is TcpInjectSink) runCatching { sink?.release(gen) }
+        true
+    }
+
+    /** Only stop a captured Binder if nobody owns a successor generation; serialize with new starts. */
+    private fun stopBinderIfUnowned(gen: Int, context: Context, expected: android.os.IBinder?) {
+        synchronized(lifecycleCleanupLock) {
+            if (com.rvc.app.inject.BinderStopPolicy.shouldStopCapturedBinder(
+                    generation = gen,
+                    activeOwner = life.currentOwner,
+                    binderStillSame = expected != null && expected.isBinderAlive,
+                )
+            ) {
+                WhaleShizukuLauncher.stopIfSameBinder(context, expected)
+            }
+        }
+    }
+
+    fun currentOwnerGen(): Int = life.currentOwner
 
     /**
      * 把 RVC 输出（float32 @[srcRate]）重采样到 48k PCM16 并发给 helper。
@@ -1083,7 +1267,7 @@ object VirtualMicEngine {
         if (dst.isEmpty()) return 0
         // 【C4】注入底噪（Debug 开关，默认关）：给注入流垫 -60 dBFS 粉噪，
         // 防"全零注入流被目标 App 判为麦克风被抢而中止"。有信号时叠加在信号之下。
-        if (comfortNoiseEnabled) {
+        if (comfortNoiseEnabled && currentMode != InjectMode.SHIZUKU) {
             for (i in dst.indices) {
                 val v = dst[i] + (comfortNoise.next() * 32767f)
                 dst[i] = when {
@@ -1098,13 +1282,15 @@ object VirtualMicEngine {
         // 用途：算"App 产出这一块"到"helper 把它写进 AudioTrack"这之间的
         // 用户态排队时长。这是端到端延迟里唯一能不含系统音频路径就测出来的一段。
         val t0 = android.os.SystemClock.elapsedRealtimeNanos()
-        val n = write(dst)
+        val sink = currentSink
+        val n = sink?.write(dst) ?: if (registered) 0 else -1
         val t1 = android.os.SystemClock.elapsedRealtimeNanos()
         try {
             injectWriteSeq++
             if (injectWriteSeq and 0x7F == 1L || n <= 0) {
                 injectTrace("{\"seq\":$injectWriteSeq,\"samples\":${dst.size}," +
-                    "\"written\":$n,\"t0\":$t0,\"t1\":$t1,\"durUs\":${(t1 - t0) / 1000}}")
+                    "\"written\":$n,\"t0\":$t0,\"t1\":$t1,\"durUs\":${(t1 - t0) / 1000}," +
+                    "\"sink\":\"${sink?.sinkName ?: "none"}\",\"mode\":\"${currentMode.name}\"}")
             }
         } catch (_: Throwable) {
         }
@@ -1141,7 +1327,7 @@ object VirtualMicEngine {
         var off = 0
         while (off < n) {
             val len = minOf(chunk, n - off)
-            val w = write(buf, off, len)
+            val w = currentSink?.write(buf, off, len) ?: -1
             if (w > 0) sent += w
             off += len
         }

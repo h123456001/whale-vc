@@ -1,5 +1,6 @@
 package com.rvc.app
 
+import com.rvc.app.inject.InjectMode
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
@@ -78,6 +79,7 @@ fun GlassVmicScreen(
     vm: RvcViewModel = viewModel(),
 ) {
     val injectRunning by vm.injectRunning.collectAsStateWithLifecycle()
+    val injectMode by vm.injectMode.collectAsStateWithLifecycle()
     val injectOpening by vm.injectOpening.collectAsStateWithLifecycle()
     val injectTargets by vm.injectTargets.collectAsStateWithLifecycle()
     val injectAuto by vm.injectAuto.collectAsStateWithLifecycle()
@@ -91,7 +93,7 @@ fun GlassVmicScreen(
 
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(injectRunning, rootType) {
+    LaunchedEffect(injectRunning, injectMode, rootType) {
         snapshot = vm.probeVirtualMic()
     }
 
@@ -205,6 +207,42 @@ fun GlassVmicScreen(
             }
         }
 
+        // ===== M1 注入模式：明确区分 Shizuku、Root 与普通试听 =====
+        Column(Modifier.fillMaxWidth().glassMaterialCard().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("注入模式", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(700))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(InjectMode.SHIZUKU to "Shizuku 免Root", InjectMode.ROOT to "Root", InjectMode.NORMAL to "普通").forEach { (mode, title) ->
+                    val selected = injectMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(GlassPalette.PillShape)
+                            .background(if (selected) GlassPalette.primarySoft() else GlassPalette.wellBackground())
+                            .border(1.dp, if (selected) GlassPalette.Primary else GlassPalette.wellBorder(), GlassPalette.PillShape)
+                            .semantics { role = Role.RadioButton; this.selected = selected }
+                            .clickable { vm.setInjectMode(mode) }
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = title,
+                            color = if (selected) GlassPalette.Primary else GlassPalette.Ink2,
+                            fontSize = 12.sp,
+                            fontWeight = if (selected) FontWeight(700) else FontWeight(500),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            Text(
+                if (injectMode == InjectMode.SHIZUKU) "Shizuku 授权：${if (snapshot?.shizukuGranted == true) "已授权" else "未授权/未安装"} · 音频路由权限首次启动时验证"
+                else if (injectMode == InjectMode.ROOT) "Root TCP helper 模式"
+                else "普通模式不注入，对方可能听到原声",
+                fontSize = 11.5.sp, color = GlassPalette.Ink3
+            )
+        }
+
         // ===== 注入主开关与路由保护 =====
         GlassEntrance(2) {
             Column(
@@ -229,8 +267,10 @@ fun GlassVmicScreen(
                         )
                         Text(
                             text = when {
-                                injectRunning -> "系统音频策略已注册"
+                                injectRunning && injectMode == InjectMode.SHIZUKU -> "系统音频策略已注册（Shizuku 免 Root）"
+                                injectRunning -> "系统音频策略已注册（Root）"
                                 injectOpening -> "正在建立注入通道…"
+                                injectMode == InjectMode.NORMAL -> "未启用 · 普通模式不注入"
                                 else -> "未启用 · 开启后可注入虚拟麦克风"
                             },
                             fontSize = 12.sp,
@@ -240,7 +280,7 @@ fun GlassVmicScreen(
                     if (injectOpening) {
                         GlassSwitch(on = false, enabled = false, onChange = { })
                     } else {
-                        GlassSwitch(on = injectRunning, onChange = { on ->
+                        GlassSwitch(on = injectRunning, enabled = injectMode != InjectMode.NORMAL, onChange = { on ->
                             scope.launch(Dispatchers.Main) { vm.setInjectRunning(on) }
                         })
                     }
@@ -291,14 +331,16 @@ fun GlassVmicScreen(
                             fontWeight = FontWeight(600),
                         )
                         Text(
-                            text = "注入流垫入 -60 dBFS 粉噪，防止静音时被对方判为断麦",
+                            text = if (injectMode == InjectMode.SHIZUKU)
+                                "Shizuku 免 Root 模式下已由 shell 服务内置微底噪，无需重复开启"
+                            else "注入流垫入 -60 dBFS 粉噪，防止静音时被对方判为断麦",
                             fontSize = 11.5.sp,
                             color = GlassPalette.Ink3,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    GlassSwitch(on = injectComfort, onChange = { vm.setInjectComfort(it) })
+                    GlassSwitch(on = injectComfort, enabled = injectMode != InjectMode.SHIZUKU, onChange = { vm.setInjectComfort(it) })
                 }
             }
         }
@@ -308,6 +350,8 @@ fun GlassVmicScreen(
             InfoCard {
                 val rootOk = rootType.isNotBlank() && !rootType.equals("none", ignoreCase = true) && rootType != "无"
                 InfoRow("Root 权限", rootType, ok = rootOk)
+                InfoRow("注入模式", when (injectMode) { InjectMode.SHIZUKU -> "Shizuku 免 Root"; InjectMode.ROOT -> "Root"; else -> "普通" })
+                InfoRow("Shizuku 授权", if (snapshot?.shizukuGranted == true) "已授权" else "未授权/未安装", ok = snapshot?.shizukuGranted == true)
                 InfoRow("变声引擎", if (halActive) "运行中" else "未运行", ok = halActive)
                 val adpfOn = AppAudioPreview.adpfActive
                 InfoRow(

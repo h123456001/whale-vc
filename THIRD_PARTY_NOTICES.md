@@ -36,6 +36,8 @@
 | 组件 | 来源 | 许可证 | 说明 |
 |---|---|---|---|
 | Miuix(ui / preference / icons) | yukonga/Miuix | Apache-2.0 | HyperOS 风格 Compose 组件库(0.9.3,UI 全部基于它) |
+| MicMask 注入链（Shizuku 免 Root 单向 TX_LIVE_PUSH 移植） | Taocrypt/MicMask | GPL-3.0 | `com.rvc.app.inject` 内 WhaleInjectorService / WhaleShellMain / WhaleShellBinderProvider / WhaleInjectorGuard / ShellRouteGate / ShizukuCompatGate / ShortRing；移植自 `705e5505a9edf8bf9796493b2a8a914689ae496d`，各文件头注明来源 |
+| Shizuku API / Provider | RikkaApps/Shizuku | Apache-2.0 | `dev.rikka.shizuku:api:13.1.5` 与 `provider:13.1.5`；完整文本见 `model-builder/LICENSES/Apache-2.0.txt` |
 | androidx.activity:activity-compose | AndroidX | Apache-2.0 | Compose Activity 集成 |
 | androidx.lifecycle:lifecycle-viewmodel-compose | AndroidX | Apache-2.0 | ViewModel + Compose 集成 |
 | androidx.navigationevent:navigationevent-compose | AndroidX | Apache-2.0 | Overlay 组件返回事件分发 |
