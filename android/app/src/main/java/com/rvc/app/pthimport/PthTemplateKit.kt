@@ -1,0 +1,57 @@
+package com.rvc.app.pthimport
+
+import android.content.Context
+import java.io.File
+import java.util.zip.ZipInputStream
+
+/**
+ * 模板取用：从 assets/pthkit.zip 按需解出指定 base（v1/v2 × 32/40/48k）的 7 个文件。
+ * 逻辑照搬 MicMask PthConvert.kt:30-36；缺失即返回 null 由调用方报错。
+ */
+object PthTemplateKit {
+    data class Kit(val calBin: File, val files: Map<String, File>) {
+        fun plan(tier: String): File = files["$tier.plan"] ?: error("模板缺失：$tier.plan")
+        fun tplF32(tier: String): File = files["$tier.f32"] ?: error("模板缺失：$tier _f32.onnx")
+        fun tplQdq(tier: String): File = files["$tier.qdq"] ?: error("模板缺失：$tier _qdq.onnx")
+    }
+
+    /**
+     * base 如 v2_40k；tier 为 std（L35）/ b50（L55）。
+     * 解出的文件名：<base>_L35.plan、<base>_L35_f32.onnx、<base>_L35_qdq.onnx、<base>_L55.*、cal.bin。
+     */
+    fun extractNeeded(ctx: Context, base: String, tmp: File): Kit? {
+        tmp.mkdirs()
+        val wanted = setOf(
+            "cal.bin",
+            "${base}_L35.plan", "${base}_L35_f32.onnx", "${base}_L35_qdq.onnx",
+            "${base}_L55.plan", "${base}_L55_f32.onnx", "${base}_L55_qdq.onnx",
+        )
+        val found = mutableMapOf<String, File>()
+        ctx.assets.open("pthkit.zip").use { raw ->
+            ZipInputStream(raw).use { zin ->
+                var e = zin.nextEntry
+                while (e != null) {
+                    val leaf = e.name.substringAfterLast('/')
+                    if (leaf in wanted) {
+                        val out = File(tmp, leaf)
+                        out.outputStream().use { o -> zin.copyTo(o, 64 * 1024) }
+                        found[leaf] = out
+                    }
+                    e = zin.nextEntry
+                }
+            }
+        }
+        if (!wanted.all { it in found }) return null
+        return Kit(
+            calBin = found["cal.bin"]!!,
+            files = mapOf(
+                "std.plan" to found["${base}_L35.plan"]!!,
+                "std.f32" to found["${base}_L35_f32.onnx"]!!,
+                "std.qdq" to found["${base}_L35_qdq.onnx"]!!,
+                "b50.plan" to found["${base}_L55.plan"]!!,
+                "b50.f32" to found["${base}_L55_f32.onnx"]!!,
+                "b50.qdq" to found["${base}_L55_qdq.onnx"]!!,
+            ),
+        )
+    }
+}

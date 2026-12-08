@@ -15,6 +15,8 @@ import java.io.File
 import java.util.UUID
 import com.rvc.app.inject.InjectMode
 import com.rvc.app.inject.WhaleShizukuLauncher
+import com.rvc.app.pthimport.IndexConvert
+import com.rvc.app.pthimport.PthConvert
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -302,6 +304,11 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 切换当前角色。若桥接运行中:自动停止并提示需重新开启变声(旧 UI 同逻辑)。 */
     fun setCurrentRole(id: String) {
+        val selected = _roles.value.firstOrNull { it.modelId == id }
+        if (selected != null && RoleManager.isStreamQdqRole(selected.dir)) {
+            _notice.value = "该音色为端上直导流式模型，待 v0.7.0 原生引擎(M3)启用后即可直接变声"
+            return
+        }
         // 【v223.3 / P4】换模型前先把旧模型的四项参数存好，再载入新模型的值。
         // 顺序不能反：persistParams() 读的是 _currentRoleId。
         persistParams()
@@ -448,6 +455,48 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
 
     fun consumeNotice() {
         _notice.value = null
+    }
+
+    /** SAF 端上原版 .pth + 可选 .index 导入；仅提示变声状态，不控制引擎。 */
+    fun importPth(uri: Uri, indexUri: Uri?, displayName: String) {
+        if (_downloading.value) { _importResult.value = "已有下载或导入任务正在进行"; return }
+        _downloading.value = true
+        _downloadProgress.value = 0
+        viewModelScope.launch {
+            _importResult.value = null
+            try {
+                val engineWasRunning = VirtualMicEngine.isRunning()
+                val app = getApplication<Application>()
+                val result = withContext(Dispatchers.IO) {
+                    val converted = PthConvert.run(
+                        app, uri, displayName,
+                        progress = { stage ->
+                            _downloadState.value = (if (engineWasRunning) "变声运行中（导入不影响）· " else "") + stage
+                        },
+                        onFail = { message -> _importResult.value = message },
+                    ) ?: return@withContext null
+                    var index = converted.indexBin
+                    var warning: String? = null
+                    if (indexUri != null) {
+                        runCatching { IndexConvert.run(app, indexUri, converted.vid, converted.generatorStd.parentFile!!).outputFile }
+                            .onSuccess { index = it }
+                            .onFailure { warning = "索引未关联：${it.message ?: "格式不支持"}" }
+                    }
+                    RoleManager.registerImportedRole(core.filesDir, converted.vid, converted.generatorStd, converted.generatorB50, index, converted.sr, converted.version)
+                    converted.vid to warning
+                }
+                if (result != null) {
+                    refreshRoles(); refreshSharedStatus()
+                    _importResult.value = "音色已导入：${result.first}（端上直导 · 待原生引擎 M3 启用）" + (result.second?.let { "；$it" } ?: "")
+                }
+            } catch (e: Throwable) {
+                _importResult.value = "PTH 导入失败：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _downloading.value = false
+                _downloadProgress.value = 0
+                _downloadState.value = null
+            }
+        }
     }
 
     /** SAF 导入角色包(content:// uri)。成功/失败经 importResult 回调。 */
@@ -693,11 +742,11 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     val src = SharedDownloader.probeAndPick(sources)
                         ?: return@withContext "共享件源不可达 → 请用 SAF 导入"
                     val dest = File(core.filesDir, "shared.zip")
-                    val ok = SharedDownloader.download(src, dest, shared.size, shared.sha256) { done, total ->
+                    val ok = SharedDownloader.download(src, dest, shared.size, shared.sha256, onProgress = { done, total ->
                         val pct = if (total != null && total > 0) ((done * 100) / total).toInt() else 0
                         _downloadProgress.value = pct
                         _downloadState.value = "下载 ${done / 1048576}MB / ${(total ?: 0) / 1048576}MB"
-                    }
+                    })
                     if (!ok) return@withContext "共享件下载或 SHA-256 校验失败 → 请用 SAF 导入"
                     try {
                         RoleManager.importZipFile(dest, core.filesDir)
@@ -766,17 +815,17 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     if (file.sha256.isBlank() || !file.sha256.matches(Regex("[0-9a-fA-F]{64}")) || file.size <= 0L) {
                         return@withContext "目录中的角色文件校验信息无效"
                     }
-                    val sources = file.mirrors.mapNotNull { (name, url) ->
-                        SharedDownloader.validateHttpsSource(name, url)
-                    }
+                    val sources = if (file.parts.isNotEmpty()) {
+                        listOfNotNull(SharedDownloader.validateHttpsSource("part-0", file.parts.first()))
+                    } else file.mirrors.mapNotNull { (name, url) -> SharedDownloader.validateHttpsSource(name, url) }
                     if (sources.isEmpty()) return@withContext "角色没有可信的 HTTPS 下载源"
-                    val src = SharedDownloader.probeAndPick(sources) ?: return@withContext "角色源不可达"
+                    val src = if (file.parts.isNotEmpty()) sources.first() else SharedDownloader.probeAndPick(sources) ?: return@withContext "角色源不可达"
                     val dest = File(core.filesDir, "role_${safeRoleId}.zip")
-                    val ok = SharedDownloader.download(src, dest, file.size, file.sha256) { done, total ->
+                    val ok = SharedDownloader.download(src, dest, file.size, file.sha256, onProgress = { done, total ->
                         val pct = if (total != null && total > 0) ((done * 100) / total).toInt() else 0
                         _downloadProgress.value = pct
                         _downloadState.value = "下载 ${done / 1048576}MB / ${(total ?: 0) / 1048576}MB"
-                    }
+                    }, parts = file.parts)
                     if (!ok) return@withContext "角色下载失败"
                     try {
                         val installedId = RoleManager.importZipFile(dest, core.filesDir, expectedModelId = safeRoleId)

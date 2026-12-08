@@ -7,6 +7,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import android.webkit.MimeTypeMap
+import com.rvc.app.pthimport.PthInstall
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
@@ -33,8 +34,30 @@ object ModelIntegrity {
     /** 必需件（必须全部存在）。 */
     private val REQUIRED = listOf("hutao.onnx", "rmvpe.onnx")
 
-    /** 返回缺失项；空列表 = 完整。 */
+    private fun readRuntime(dir: File): JSONObject? = runCatching {
+        val file = File(dir, "manifest.json")
+        JSONObject(file.inputStream().use { BoundedStreams.readBounded(it, 256 * 1024, "manifest.json 超限").toString(Charsets.UTF_8) })
+    }.getOrNull()
+
+    /** 返回缺失项；stream-qdq 角色使用自己的两档 ONNX 必需项。 */
     fun missing(dir: File): List<String> {
+        val manifest = readRuntime(dir)
+        if (manifest?.optString("runtime") == "stream-qdq") {
+            val vid = manifest.optString("model_id")
+            val std = manifest.optString("generator").ifEmpty { "${vid}_stream_qdq.onnx" }
+            val b50 = manifest.optString("generator_b50").ifEmpty { "${vid}_stream_b50_qdq.onnx" }
+            fun nonEmpty(relative: String): Boolean = runCatching {
+                val f = ArchivePathSafety.resolveContained(dir, ArchivePathSafety.validateRelativePath(relative))
+                f.isFile && f.length() > 0
+            }.getOrDefault(false)
+            return buildList {
+                if (!nonEmpty(std)) add("标准档模型")
+                if (!nonEmpty(b50)) add("省电档模型")
+                manifest.optString("index").takeIf { it.isNotBlank() }?.let {
+                    if (!nonEmpty(it)) add("索引文件")
+                }
+            }
+        }
         val miss = ArrayList<String>()
         for (f in REQUIRED) if (!File(dir, f).isFile) miss += f
         if (FEATURE_ANY.none { File(dir, it).isFile }) miss += FEATURE_ANY.joinToString(" / ")
@@ -43,10 +66,13 @@ object ModelIntegrity {
 
     fun isComplete(dir: File): Boolean = missing(dir).isEmpty()
 
+    fun isStreamQdqRole(dir: File): Boolean = readRuntime(dir)?.optString("runtime") == "stream-qdq"
+
     /** 给 UI 看的一句话原因。 */
     fun reason(dir: File): String? {
         val m = missing(dir)
-        return if (m.isEmpty()) null else "缺 " + m.joinToString("、")
+        if (m.isEmpty()) return null
+        return if (isStreamQdqRole(dir)) "缺少${m.joinToString("或")}" else "缺 " + m.joinToString("、")
     }
 }
 
@@ -169,6 +195,7 @@ object RoleManager {
     /** Recover interrupted role swaps and remove stale scratch directories. */
     internal fun recoverPendingImports(filesDir: File) = synchronized(recoveryLock) {
         recoverAndCleanupImportsLocked(filesDir)
+        PthInstall.recover(rolesDir(filesDir))
     }
 
     private fun readBoundedManifest(file: File): JSONObject =
@@ -185,6 +212,7 @@ object RoleManager {
         filesDir.listFiles { file -> file.name.startsWith(".incoming-") }
             ?.forEach { if (it.isDirectory) it.deleteRecursively() else it.delete() }
         val root = rolesDir(filesDir).canonicalFile
+        PthInstall.recover(root)
         val children = root.listFiles() ?: return
         val recovered = mutableSetOf<File>()
         val retainedBackups = mutableSetOf<File>()
@@ -599,6 +627,64 @@ object RoleManager {
                 // Never delete a remaining backup here: promotion may have failed to restore it.
                 // recoverAndCleanupImportsLocked owns backup cleanup/recovery on the next access.
             }
+        }
+    }
+
+    fun isStreamQdqRole(dir: File): Boolean = ModelIntegrity.isStreamQdqRole(dir)
+
+    fun registerImportedRole(
+        filesDir: File,
+        vid: String,
+        generatorStd: File,
+        generatorB50: File,
+        indexBin: File?,
+        sr: Int,
+        version: String,
+    ): String = synchronized(recoveryLock) {
+        ArchivePathSafety.validateModelId(vid)
+        val root = rolesDir(filesDir).canonicalFile
+        val dest = ArchivePathSafety.resolveContained(root, vid)
+        if (isValidInstalledRole(dest, vid) && isStreamQdqRole(dest)) return@synchronized vid
+        val staging = generatorStd.parentFile ?: throw IllegalArgumentException("标准档文件无父目录：${generatorStd.name}")
+        require(staging.canonicalFile.parentFile == root) { "暂存目录必须直接位于 roles 目录内" }
+        require(staging.name.startsWith(".pth-stage-")) { "暂存目录名无效：${staging.name}" }
+        require(generatorB50.parentFile?.canonicalFile == staging.canonicalFile) { "省电档与标准档不在同一暂存目录" }
+        require(generatorStd.isFile && generatorStd.length() > 0) { "缺少已转换的标准档模型 ${generatorStd.name}" }
+        require(generatorB50.isFile && generatorB50.length() > 0) { "缺少已转换的省电档模型 ${generatorB50.name}" }
+        val stagedIndex = when {
+            indexBin == null -> null
+            indexBin.parentFile?.canonicalFile == staging.canonicalFile -> indexBin
+            else -> {
+                require(indexBin.isFile && indexBin.length() > 0) { "索引文件无效：${indexBin.name}" }
+                File(staging, "${vid}_stream_index.bin").also { target ->
+                    indexBin.inputStream().use { input -> target.outputStream().use { output -> input.copyTo(output, 64 * 1024) } }
+                    require(target.length() == indexBin.length()) { "索引拷贝不完整" }
+                }
+            }
+        }
+        try {
+            val files = listOf(generatorStd, generatorB50) + listOfNotNull(stagedIndex)
+            val manifest = JSONObject().apply {
+                put("model_id", vid); put("name", vid); put("author", "第三方（端上直导）")
+                put("license", "第三方模型，使用前请确认授权"); put("runtime", "stream-qdq")
+                put("rvc_version", version); put("sr", sr); put("generator", generatorStd.name)
+                put("generator_b50", generatorB50.name)
+                if (stagedIndex != null) put("index", stagedIndex.name)
+                put("files", org.json.JSONArray().apply {
+                    for (f in files) put(JSONObject().apply {
+                        put("name", ArchivePathSafety.validateRelativePath(f.name)); put("sha256", sha256(f))
+                    })
+                })
+            }
+            val manifestText = manifest.toString()
+            require(manifestText.toByteArray(Charsets.UTF_8).size <= MAX_MANIFEST_BYTES) { "manifest.json 超过 256 KiB 上限" }
+            File(staging, "manifest.json").writeText(manifestText)
+            verifyFiles(staging, readExpected(readBoundedManifest(File(staging, "manifest.json"))))
+            PthInstall.publish(root, staging, vid)
+            vid
+        } catch (e: Exception) {
+            runCatching { if (staging.exists()) staging.deleteRecursively() }
+            throw e
         }
     }
 

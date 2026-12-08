@@ -37,7 +37,8 @@ object Catalog {
         val file: String,
         val sha256: String,
         val size: Long,
-        val mirrors: Map<String, String>
+        val mirrors: Map<String, String>,
+        val parts: List<String> = emptyList()
     )
 
     data class RoleEntry(
@@ -46,7 +47,10 @@ object Catalog {
         val license: String?,
         val permission: String,
         val sourceAuthor: String?,
-        val files: Map<String, RoleFile>
+        val files: Map<String, RoleFile>,
+        val author: String? = null,
+        val desc: String = "",
+        val sr: Int = 0
     )
 
     data class CatalogData(
@@ -54,8 +58,13 @@ object Catalog {
         val appMinVersion: String,
         val devices: Map<String, Device>,
         val shared: List<SharedEntry>,
-        val roles: List<RoleEntry>
+        val roles: List<RoleEntry>,
+        val pitch: List<RoleFile> = emptyList()
     )
+
+    data class CheckIssue(val level: Level, val message: String) {
+        enum class Level { ERROR, WARNING }
+    }
 
     private val CATALOG_URLS = listOf(
         Triple("huggingface",
@@ -63,6 +72,58 @@ object Catalog {
         Triple("modelscope",
             "https://www.modelscope.cn/models/rirogord/rvc-mobile-share/resolve/master/catalog.json", true)
     )
+
+    fun validate(text: String): List<CheckIssue> {
+        val issues = mutableListOf<CheckIssue>()
+        val t = text.trimStart().removePrefix("\uFEFF")
+        if (t.startsWith("<")) issues += CheckIssue(CheckIssue.Level.ERROR, "清单不是 JSON（收到了网页）")
+        if (t.contains("version https://git-lfs.github.com")) issues += CheckIssue(CheckIssue.Level.ERROR, "清单是 Git LFS 指针，不是真实内容")
+        val root = try { JSONObject(t) } catch (e: Exception) {
+            issues += CheckIssue(CheckIssue.Level.ERROR, "清单 JSON 非法：${e.message}")
+            return issues
+        }
+        val roles = root.optJSONArray("roles")
+        if (roles == null || roles.length() == 0) issues += CheckIssue(CheckIssue.Level.ERROR, "清单中没有任何角色")
+        val seen = mutableSetOf<String>()
+        for (i in 0 until (roles?.length() ?: 0)) {
+            val r = roles!!.optJSONObject(i) ?: continue
+            val id = r.optString("id", "")
+            if (id.isBlank()) { issues += CheckIssue(CheckIssue.Level.ERROR, "第 ${i + 1} 个角色缺少 id"); continue }
+            if (!seen.add(id)) issues += CheckIssue(CheckIssue.Level.WARNING, "角色 id 重复：$id")
+            val files = r.optJSONObject("files")
+            if (files == null || files.length() == 0) issues += CheckIssue(CheckIssue.Level.WARNING, "角色 $id 没有 files")
+            files?.keys()?.forEach { key ->
+                val f = files.optJSONObject(key) ?: return@forEach
+                if (f.optString("sha256", "").isBlank()) issues += CheckIssue(CheckIssue.Level.WARNING, "角色 $id 的文件 $key 缺少 sha256")
+                if (f.optLong("size", 0) <= 0) issues += CheckIssue(CheckIssue.Level.WARNING, "角色 $id 的文件 $key 缺少 size")
+            }
+        }
+        return issues
+    }
+
+    private fun parseRoleFile(f: JSONObject): RoleFile {
+        val mirrors = mutableMapOf<String, String>()
+        val m = f.optJSONObject("mirrors") ?: JSONObject()
+        val mKeys = m.keys()
+        while (mKeys.hasNext()) {
+            val mk = mKeys.next()
+            SharedDownloader.validateHttpsSource(mk, m.getString(mk))?.let { mirrors[mk] = it.url }
+        }
+        require(mirrors.size <= 16) { "角色镜像过多" }
+        val roleSize = f.optLong("size")
+        val roleSha = f.optString("sha256").lowercase()
+        require(roleSize in 1..MAX_CATALOG_DOWNLOAD_BYTES && roleSha.matches(Regex("[0-9a-f]{64}"))) {
+            "角色目录中的大小或 SHA-256 无效"
+        }
+        val partsJson = f.optJSONArray("parts") ?: JSONArray()
+        require(partsJson.length() <= 4096) { "角色分片数过多" }
+        val parts = (0 until partsJson.length()).mapNotNull { i ->
+            val raw = partsJson.optString(i)
+            SharedDownloader.validateHttpsSource("part-$i", raw)?.url
+                ?: throw IllegalArgumentException("分片 URL 必须是 HTTPS")
+        }
+        return RoleFile(f.optString("file"), roleSha, roleSize, mirrors, parts)
+    }
 
     /** 拉 catalog.json,成功返回解析结果,失败返回 null。 */
     fun fetch(): CatalogData? {
@@ -87,7 +148,17 @@ object Catalog {
                         }
                         out.toByteArray()
                     }
-                    parse(bytes.toString(Charsets.UTF_8))
+                    val text = bytes.toString(Charsets.UTF_8)
+                    val issues = validate(text)
+                    val root = runCatching { JSONObject(text.trimStart().removePrefix("\uFEFF")) }.getOrNull()
+                    val allowEmptyRoles = issues.all {
+                        it.level == CheckIssue.Level.ERROR && it.message == "清单中没有任何角色"
+                    } && root?.optInt("schema") == 1 && (root.optJSONArray("shared")?.length() ?: 0) > 0
+                    if (issues.any { it.level == CheckIssue.Level.ERROR } && !allowEmptyRoles) {
+                        throw IllegalArgumentException(issues.filter { it.level == CheckIssue.Level.ERROR }.joinToString("; ") { it.message })
+                    }
+                    if (allowEmptyRoles) Log.w(TAG, "catalog has no roles; allowing schema=1 shared-only catalog")
+                    parse(text)
                 } else {
                     Log.w(TAG, "fetch ${src.name} code=${conn.responseCode}")
                     null
@@ -172,26 +243,8 @@ object Catalog {
                 while (fKeys.hasNext()) {
                     val key = fKeys.next()
                     val f = fo.getJSONObject(key)
-                    val mirrors = mutableMapOf<String, String>()
-                    val m = f.optJSONObject("mirrors") ?: JSONObject()
-                    val mKeys = m.keys()
-                    while (mKeys.hasNext()) {
-                        val mk = mKeys.next()
-                        SharedDownloader.validateHttpsSource(mk, m.getString(mk))?.let { mirrors[mk] = it.url }
-                    }
                     require(files.size < MAX_CATALOG_ENTRIES) { "角色文件目录条目过多" }
-                    require(mirrors.size <= 16) { "角色镜像过多" }
-                    val roleSize = f.optLong("size")
-                    val roleSha = f.optString("sha256").lowercase()
-                    require(roleSize in 1..MAX_CATALOG_DOWNLOAD_BYTES && roleSha.matches(Regex("[0-9a-f]{64}"))) {
-                        "角色目录中的大小或 SHA-256 无效"
-                    }
-                    files[key] = RoleFile(
-                        file = f.optString("file"),
-                        sha256 = roleSha,
-                        size = roleSize,
-                        mirrors = mirrors
-                    )
+                    files[key] = parseRoleFile(f)
                 }
                 roles.add(RoleEntry(
                     id = o.optString("id"),
@@ -199,12 +252,18 @@ object Catalog {
                     license = o.optString("license").ifEmpty { null },
                     permission = o.optString("permission", "local-only"),
                     sourceAuthor = o.optString("source_author").ifEmpty { null },
-                    files = files
+                    files = files,
+                    author = o.optString("author").takeIf { it.isNotBlank() },
+                    desc = o.optString("desc", ""),
+                    sr = o.optInt("sr", 0).takeIf { it in setOf(32000, 40000, 48000) } ?: 0
                 ))
             }
+            val pitchArray = root.optJSONArray("pitch") ?: JSONArray()
+            require(pitchArray.length() <= MAX_CATALOG_ENTRIES) { "pitch 目录条目过多" }
+            val pitch = (0 until pitchArray.length()).map { i -> parseRoleFile(pitchArray.getJSONObject(i)) }
 
             CatalogData(root.optInt("schema"), root.optString("app_min_version", "0.0.0"),
-                devices, shared, roles)
+                devices, shared, roles, pitch)
         } catch (e: Exception) {
             Log.w(TAG, "parse failed: $e")
             null

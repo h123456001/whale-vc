@@ -20,4 +20,9 @@ GlassMic 版权声明(按 GPL-3.0 要求保留):
   - 以 GPL-3.0 开源您的修改;
   - 注明对 GlassMic 代码的修改之处。
 
-其余为本项目自研部分(RVC 引擎、UI、注入整合),随本项目一并按 GPL-3.0 提供。
+M2 端上原版 .pth + .index 直导：
+  本功能部分代码移植自 MicMask（https://github.com/Taocrypt/MicMask，
+  commit 705e5505a9edf8bf9796493b2a8a914689ae496d，GPL-3.0），详见
+  THIRD_PARTY_NOTICES.md 的“M2”段落与各移植文件头部的来源标注。
+  转换模板资产（android/app/src/main/assets/pthkit.zip）同样取自 MicMask 仓库（GPL-3.0）。
+  .pth 直导思路借鉴 mobile-rvc（MIT），未复制其源码。

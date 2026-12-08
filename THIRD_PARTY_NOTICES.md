@@ -52,7 +52,24 @@
 | Kotlin 标准库 | JetBrains | Apache-2.0 | 随 APK |
 | libgsv_qnn.so | 本项目 | GPL-3.0 | 自有 QNN 推理封装 |
 
-> **Qualcomm 分发说明**:
+## 端上原版 .pth + .index 直导（M2）
+
+本功能基于以下开源项目（均为 GPL-3.0 或 MIT，见各文件头部的来源标注）：
+
+- **MicMask**（https://github.com/Taocrypt/MicMask，commit
+  `705e5505a9edf8bf9796493b2a8a914689ae496d`，GNU General Public License v3.0）：
+  `.pth` 直导链移植自该仓库的 `core/src/main/kotlin/micmask/core/PthImport.kt`、
+  `core/src/main/kotlin/micmask/core/MiniZip.kt`、`core/src/main/kotlin/micmask/core/FaissImport.kt`、
+  `app/src/main/kotlin/com/taocrypt/micmask/PthConvert.kt`、`PthInstall.kt`、`ModelCheck.kt`，
+  目录校验规则移植自 `ModelRepo.kt` 的 `checkText`，转换模板资产取自 `app/src/main/assets/pthkit.zip`。
+  上述源码文件无逐文件版权头（仓库级 LICENSE 为 GPL-3.0）；本项目文件头为按仓库级 LICENSE 新写的合规声明。
+  M2 的 deliberate 偏离：权重读取改为分块流式处理，最终 QDQ 产物增加 ORT Java 干跑校验。
+- **mobile-rvc**（https://github.com/nasuiyile/mobile-rvc，MIT）：总体思路借鉴，未复制源码。
+- **RVC**（https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI，MIT）：模型格式定义方，未复制其源码。
+- **ONNX Runtime**（https://github.com/microsoft/onnxruntime，MIT）：复用已内置 QNN Java 绑定及原生库，M2 未新增原生依赖。
+
+第三方 `.pth` / `.index` 模型的著作权与授权归原作者所有；使用前请确认授权（默认提示：“第三方模型，使用前请确认授权”）。
+
 > - `libQnnHtp*`、`libQnnSystem`、`assets/hexagon-v69/*` 来自 **QNN SDK**,受 **QTI AI Stack License** 约束。该许可**允许以对象码形式、作为应用的一部分分发/再许可**,但**禁止单独分发**;同时不得反编译/移除版权声明,并需遵守出口管制等条款。
 > - **Hexagon SDK(社区版)** 是另一份更严格的协议,明确禁止再分发;本项目分发物中的 hexagon-v69 文件来自 QNN SDK 而非 Hexagon SDK。
 > - 本 APK 打包的 `libcdsprpc.so`、`libqti_dsp.so`、`libvmmem.so` 均来自 **QNN SDK**(与 SDK 哈希一致),受 **QTI AI Stack License** 覆盖,允许作为应用一部分分发/再许可。
