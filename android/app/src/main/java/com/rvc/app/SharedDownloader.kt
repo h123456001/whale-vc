@@ -169,6 +169,14 @@ object SharedDownloader {
         return "v1\n" + url + "\n" + expectedSize + "\n" + expectedSha256.lowercase()
     }
 
+    internal fun shouldDiscardRangeState(savedBinding: String?, currentBinding: String): Boolean = savedBinding != currentBinding
+
+    internal fun clearStaleRangeState(savedBinding: String?, currentBinding: String, part: File, meta: File, segments: List<File>): Boolean {
+        if (!shouldDiscardRangeState(savedBinding, currentBinding)) return false
+        part.delete(); meta.delete(); segments.forEach { it.delete() }
+        return true
+    }
+
     /**
      * 【A1】本地 `.part` 能否与本次下载拼接。
      *
@@ -479,7 +487,16 @@ object SharedDownloader {
 
         try {
             val savedBinding = readResumeMetaBounded(meta)
-            if (savedBinding != binding) segments.forEach { it.delete() }
+            if (clearStaleRangeState(savedBinding, binding, part, meta, segments)) {
+                // The old single-stream .part must never be appended after a failed Range probe.
+            } else if (part.length() == expectedSize) {
+                if (finishFromCompletePart(part, meta, dest, expectedSha256)) {
+                    cleanupRangeSegments(dest)
+                    return true
+                }
+                // A full-sized but hash-invalid range scratch file is not suitable for legacy resume.
+                part.delete(); meta.delete()
+            }
             meta.writeText(binding)
             val initial = ranges.indices.sumOf { index ->
                 val file = segments[index]; val length = ranges[index].length

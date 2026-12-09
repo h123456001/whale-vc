@@ -8,6 +8,29 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 class RoleReferenceProfilerTest {
+    @Test fun twoSecondReferenceMeetsMinimumAnalysisDuration() {
+        val pcm=FloatArray(2*16_000)
+        assertEquals(2,RoleReferenceProfiler.MIN_REFERENCE_SECONDS)
+        assertEquals(2*16_000,pcm.size)
+        assertEquals(2*16_000,RoleReferenceProfiler.referenceSampleLimit(16_000).coerceAtMost(pcm.size))
+    }
+    @Test fun twoSecondReferenceIsAcceptedAndProfiled() {
+        val samples=FloatArray(2*16_000){kotlin.math.sin(2*kotlin.math.PI*180*it/16_000).toFloat()}
+        assertTrue(RoleReferenceProfiler.hasMinimumReferenceDuration(samples.size))
+        val profile=RoleReferenceProfiler.analyzePcm16k(samples,FloatArray(200){180f},"2s clip",1L)
+        assertEquals(180f,profile.refF0Hz,0f);assertEquals(5,profile.spectralBands5.size)
+        assertFalse(RoleReferenceProfiler.hasMinimumReferenceDuration(samples.size-1))
+    }
+    @Test fun formatMetadataDefaultsSampleRateAndChannelsSafely() {
+        assertEquals(48_000,RoleReferenceProfiler.sampleRateOrDefault(false,0))
+        assertEquals(1,RoleReferenceProfiler.channelCountOrDefault(false,0))
+        assertEquals(8,RoleReferenceProfiler.channelCountOrDefault(true,12))
+        assertEquals(1,RoleReferenceProfiler.sampleRateOrDefault(true,0))
+    }
+    @Test fun emptyLoopsHaveFiniteDecodeCap() {
+        assertEquals(500,RoleReferenceProfiler.MAX_EMPTY_LOOPS)
+    }
+
     @Test fun codecPcm16DecoderHonorsBufferInfoOffsetAndLittleEndian() {
         val b=java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(111.toShort()).putShort((-16384).toShort()).putShort(8192.toShort()).putShort(222.toShort())
         val decoded=RoleReferenceProfiler.decodePcmSlice(b,2,4,2,false)

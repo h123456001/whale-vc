@@ -11,8 +11,12 @@ import kotlin.math.sin
 
 /** Stateful streaming adapter for the optional GTCRN 16 kHz complex-STFT model. */
 class GtcrnDenoiser(model: File) : AutoCloseable {
+    @Volatile private var closed = false
     private val env = OrtEnvironment.getEnvironment()
-    private val session = env.createSession(model.absolutePath, OrtSession.SessionOptions())
+    private val session = OrtSession.SessionOptions().use { so ->
+        so.setIntraOpNumThreads(1)
+        env.createSession(model.absolutePath, so)
+    }
     private val frame = FloatArray(GtcrnFft.SIZE)
     private val real = FloatArray(GtcrnFft.SIZE)
     private val imag = FloatArray(GtcrnFft.SIZE)
@@ -30,6 +34,7 @@ class GtcrnDenoiser(model: File) : AutoCloseable {
     private var decimatePhase = 0
     private val groupRaw = FloatArray(3)
     private val groupLow = FloatArray(3)
+    private val interpolated = FloatArray(3)
     private val highpassRing = Array(HISTORY) { FloatArray(3) }
     private val rawRing = Array(HISTORY) { FloatArray(3) }
     private var inputLowSeq = 0L
@@ -46,7 +51,7 @@ class GtcrnDenoiser(model: File) : AutoCloseable {
     @Synchronized fun process48k(input: FloatArray, output: FloatArray, count: Int = input.size): Boolean {
         require(count in 0..input.size && count <= output.size && count <= MAX_SAMPLES)
         input.copyInto(output, 0, 0, count)
-        if (failed) return false
+        if (!processAllowed(closed) || failed) return false
         return try {
             var i = 0
             while (i + 2 < count) {
@@ -70,11 +75,11 @@ class GtcrnDenoiser(model: File) : AutoCloseable {
                 feedLow(low)
                 val available = lowRead != lowWrite
                 val enhanced = if (available) lowReady[lowRead++ % lowReady.size] else 0f
-                val old = if (available) enhanced else previousLow
-                previousLow = old
                 if (available) {
+                    interpolate3(previousLow, enhanced, interpolated, 0)
+                    previousLow = enhanced
                     val outSlot = (outputLowSeq % HISTORY).toInt()
-                    for (k in 0..2) stagedOutput[i + k] = old + highpassRing[outSlot][k]
+                    for (k in 0..2) stagedOutput[i + k] = interpolated[k] + highpassRing[outSlot][k]
                     outputLowSeq++
                 } else if (seq >= GtcrnFft.SIZE) {
                     val delayed = ((seq - GtcrnFft.SIZE) % HISTORY).toInt()
@@ -119,17 +124,17 @@ class GtcrnDenoiser(model: File) : AutoCloseable {
                 copyOutput(result, "inter_cache_out", interCache)
             }
         } } } }
-        for (i in 0 until 257) { real[i] = spectrum[i * 2]; imag[i] = spectrum[i * 2 + 1] }
-        for (i in 257 until GtcrnFft.SIZE) {
-            val mirror = GtcrnFft.SIZE - i
-            real[i] = real[mirror]; imag[i] = -imag[mirror]
+            for (i in 0 until 257) { real[i] = spectrum[i * 2]; imag[i] = spectrum[i * 2 + 1] }
+            for (i in 257 until GtcrnFft.SIZE) {
+                val mirror = GtcrnFft.SIZE - i
+                real[i] = real[mirror]; imag[i] = -imag[mirror]
+            }
+            GtcrnFft.transform(real, imag, inverse = true)
+            for (i in 0 until GtcrnFft.SIZE) ola[i] += real[i] * GtcrnFft.sqrtHann[i]
+            for (i in 0 until GtcrnFft.HOP) lowReady[lowWrite++ % lowReady.size] = ola[i]
+            System.arraycopy(ola, GtcrnFft.HOP, ola, 0, GtcrnFft.SIZE - GtcrnFft.HOP)
+            java.util.Arrays.fill(ola, GtcrnFft.SIZE - GtcrnFft.HOP, GtcrnFft.SIZE, 0f)
         }
-        GtcrnFft.transform(real, imag, inverse = true)
-        for (i in 0 until GtcrnFft.SIZE) ola[i] += real[i] * GtcrnFft.sqrtHann[i]
-        for (i in 0 until GtcrnFft.HOP) lowReady[lowWrite++ % lowReady.size] = ola[i]
-        System.arraycopy(ola, GtcrnFft.HOP, ola, 0, GtcrnFft.SIZE - GtcrnFft.HOP)
-        java.util.Arrays.fill(ola, GtcrnFft.SIZE - GtcrnFft.HOP, GtcrnFft.SIZE, 0f)
-    }
 
     private fun copyOutput(result: OrtSession.Result, name: String, destination: FloatArray) {
         val value = result.get(name).orElseThrow { IllegalStateException("GTCRN 输出缺失：$name") } as OnnxTensor
@@ -138,7 +143,7 @@ class GtcrnDenoiser(model: File) : AutoCloseable {
         buffer.get(destination)
     }
 
-    @Synchronized fun reset() { resetState() }
+    @Synchronized fun reset() { if (!closed) resetState() }
     private fun resetState() {
         java.util.Arrays.fill(frame, 0f); java.util.Arrays.fill(ola, 0f)
         java.util.Arrays.fill(convCache, 0f); java.util.Arrays.fill(traCache, 0f); java.util.Arrays.fill(interCache, 0f)
@@ -146,9 +151,19 @@ class GtcrnDenoiser(model: File) : AutoCloseable {
         for (i in 0 until HISTORY) { java.util.Arrays.fill(highpassRing[i], 0f); java.util.Arrays.fill(rawRing[i], 0f) }
         lowRead=0; lowWrite=0; frameFill=0; firPos=0; decimatePhase=0; inputLowSeq=0; outputLowSeq=0; previousLow=0f
     }
-    override fun close() { session.close() }
+    @Synchronized override fun close() {
+        if (closed) return
+        closed = true
+        runCatching { session.close() }
+    }
 
     companion object {
+        internal fun interpolate3(prevEnhanced: Float, enhanced: Float, output: FloatArray, offset: Int = 0) {
+            require(offset >= 0 && offset + 3 <= output.size)
+            for (k in 0..2) output[offset + k] = prevEnhanced + (enhanced - prevEnhanced) * ((k + 1) / 3f)
+        }
+        internal fun processAllowed(closed: Boolean): Boolean = !closed
+
         private const val MAX_SAMPLES = 8192
         private const val HISTORY = 2048
         private val FIR = FloatArray(15) { i ->

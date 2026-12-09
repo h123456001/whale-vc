@@ -8,6 +8,21 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 class GtcrnFftAndPipelineTest {
+    @Test fun closeGateReturnsFalseAfterSessionClosed() {
+        assertTrue(GtcrnDenoiser.processAllowed(false))
+        assertFalse(GtcrnDenoiser.processAllowed(true))
+    }
+    @Test fun threeSampleUpsamplingInterpolatesInsteadOfRepeating() {
+        val out=FloatArray(3)
+        GtcrnDenoiser.interpolate3(0f,3f,out)
+        assertArrayEquals(floatArrayOf(1f,2f,3f),out,0f)
+    }
+    @Test fun interpolationIsMonotonicAndMatchesEndpoints() {
+        val out=FloatArray(3)
+        GtcrnDenoiser.interpolate3(-2f,4f,out)
+        assertArrayEquals(floatArrayOf(0f,2f,4f),out,0f)
+        assertTrue(out[0] < out[1] && out[1] < out[2])
+    }
     @Test fun fftIfftRoundTripBelowOneE4() {
         val r=FloatArray(512){sin(it*0.071).toFloat()}; val original=r.copyOf(); val i=FloatArray(512)
         GtcrnFft.transform(r,i); GtcrnFft.transform(r,i,true)

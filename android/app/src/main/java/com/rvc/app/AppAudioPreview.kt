@@ -929,19 +929,20 @@ object AppAudioPreview {
                     }
                     var block = captureBuf
                     var nproc = n
+                    var gtcrnApplied = false
                     if (AudioMixBus.gtcrnEnabled && n > 0) {
                         System.arraycopy(captureBuf, 0, rawCopy, 0, n)
                         if (AudioMixBus.processGtcrn(captureBuf, gtcrnOut, n)) {
                             block = gtcrnOut
+                            gtcrnApplied = true
+                            AudioMixBus.captureRawResidual(rawCopy, n, gtcrnOut, n)
                         } else {
                             AudioMixBus.disableGtcrn()
                         }
-                    } else if (rnn != null) {
-                        System.arraycopy(captureBuf, 0, rawCopy, 0, n)
                     }
-                    if (rnn != null) {
-                        val source = block
-                        val m = rnn.process(source, rnnOut)
+                    if (!gtcrnApplied && rnn != null) {
+                        if (!AudioMixBus.gtcrnEnabled) System.arraycopy(captureBuf, 0, rawCopy, 0, n)
+                        val m = rnn.process(captureBuf, rnnOut)
                         AudioMixBus.captureRawResidual(rawCopy, n, rnnOut, m)
                         if (m > 0) {
                             block = rnnOut; nproc = m

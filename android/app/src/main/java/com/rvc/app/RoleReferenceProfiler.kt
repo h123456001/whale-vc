@@ -12,14 +12,17 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.pow
 import kotlin.math.sqrt
 
 /** Analyze up to ten seconds of a reference clip and store a bounded role-local profile. */
 object RoleReferenceProfiler {
     const val MAX_SECONDS = 10
     const val MAX_META_BYTES = 16 * 1024
-    private val edgesHz = floatArrayOf(120f, 350f, 1000f, 3200f, 8000f)
+    const val MIN_REFERENCE_SECONDS = 2
+    internal fun hasMinimumReferenceDuration(sampleCount16k: Int): Boolean = sampleCount16k >= MIN_REFERENCE_SECONDS * 16_000
+    internal fun referenceSampleLimit(sampleRate: Int): Int = (sampleRate.coerceAtLeast(1).toLong() * MAX_SECONDS).coerceAtMost(192_000L * MAX_SECONDS).toInt()
+    internal fun sampleRateOrDefault(hasKey: Boolean, value: Int): Int = if (hasKey) value.coerceAtLeast(1) else 48_000
+    internal fun channelCountOrDefault(hasKey: Boolean, value: Int): Int = if (hasKey) value.coerceIn(1, 8) else 1
 
     data class Profile(
         val refF0Hz: Float,
@@ -31,7 +34,7 @@ object RoleReferenceProfiler {
     fun analyzeAndSave(context: Context, uri: Uri, filesDir: File, roleDir: File, sourceLabel: String): Profile {
         require(roleDir.isDirectory) { "当前角色目录不可用" }
         val pcm = decodeTo16k(context, uri)
-        require(pcm.size >= 5 * 16_000) { "参考音频不足 5 秒" }
+        require(hasMinimumReferenceDuration(pcm.size)) { "参考音频不足 $MIN_REFERENCE_SECONDS 秒" }
         val f0Frames = VoiceCalibrationF0.estimate(filesDir, pcm).frames
         val profile = analyzePcm16k(pcm, f0Frames, sourceLabel, System.currentTimeMillis())
         write(roleDir, profile)
@@ -64,7 +67,6 @@ object RoleReferenceProfiler {
         val frame = FloatArray(GtcrnFft.SIZE)
         val re = FloatArray(GtcrnFft.SIZE)
         val im = FloatArray(GtcrnFft.SIZE)
-        val bins = IntArray(6) { hz -> (hz * 0f).toInt() }
         val cutoffs = floatArrayOf(0f, 120f, 350f, 1000f, 3200f, 8000f)
         val binHz = 16_000f / GtcrnFft.SIZE
         val bandEdges = IntArray(cutoffs.size) { (cutoffs[it] / binHz).toInt().coerceIn(0, GtcrnFft.SIZE / 2) }
@@ -128,6 +130,8 @@ object RoleReferenceProfiler {
         Profile(f0, bands, json.optString("sourceLabel").take(512), json.optLong("updatedAt"))
     }.getOrNull()
 
+    const val MAX_EMPTY_LOOPS = 500
+
     private fun decodeTo16k(context: Context, uri: Uri): FloatArray {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
@@ -142,13 +146,13 @@ object RoleReferenceProfiler {
             codec = MediaCodec.createDecoderByType(mime).also { it.configure(format, null, null, 0); it.start() }
             val info = MediaCodec.BufferInfo()
             var inputEos = false; var outputEos = false
-            var rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(1)
-            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+            var rate = sampleRateOrDefault(format.containsKey(MediaFormat.KEY_SAMPLE_RATE), if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 48_000)
+            var channels = channelCountOrDefault(format.containsKey(MediaFormat.KEY_CHANNEL_COUNT), if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1)
             var pcmFloat = false
             var totalSamples = 0
-            val maxSamples = rate * MAX_SECONDS
-            val decoded = FloatArray(maxSamples)
-            val stride = maxOf(1, channels)
+            var emptyLoops = 0
+            var maxSamples = referenceSampleLimit(rate)
+            val decodedChunks = ArrayList<FloatArray>()
             while (!outputEos && totalSamples < maxSamples) {
                 if (!inputEos) {
                     val inputIndex = codec.dequeueInputBuffer(10_000)
@@ -163,26 +167,38 @@ object RoleReferenceProfiler {
                 when (val outIndex = codec.dequeueOutputBuffer(info, 10_000)) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val f = codec.outputFormat
-                        if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(1)
-                        if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
+                        rate = sampleRateOrDefault(f.containsKey(MediaFormat.KEY_SAMPLE_RATE), if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) f.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 48_000)
+                        channels = channelCountOrDefault(f.containsKey(MediaFormat.KEY_CHANNEL_COUNT), if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) f.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1)
+                        maxSamples = referenceSampleLimit(rate)
                         if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmFloat = f.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
                     }
-                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (++emptyLoops >= MAX_EMPTY_LOOPS) throw IllegalArgumentException("参考媒体解码无进展，已停止读取")
+                    }
                     else -> if (outIndex >= 0) {
+                        emptyLoops = 0
                         val output = codec.getOutputBuffer(outIndex)
                         if (output != null && info.size > 0) {
                             val samples = decodePcmSlice(output, info.offset, info.size, channels, pcmFloat)
-                            for (sample in samples) {
-                                if (totalSamples >= maxSamples) break
-                                decoded[totalSamples++] = sample
-                            }
+                            val remaining = (maxSamples - totalSamples).coerceAtLeast(0)
+                            val take = minOf(samples.size, remaining)
+                            if (take > 0) decodedChunks += samples.copyOf(take)
+                            totalSamples += take
                         }
                         outputEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         codec.releaseOutputBuffer(outIndex, false)
                     }
                 }
             }
-            val mono = decoded.copyOf(totalSamples)
+            val retained = minOf(totalSamples, maxSamples)
+            val mono = FloatArray(retained)
+            var copied = 0
+            for (chunk in decodedChunks) {
+                val take = minOf(chunk.size, retained - copied)
+                if (take <= 0) break
+                chunk.copyInto(mono, copied, 0, take)
+                copied += take
+            }
             return resampleLinear(mono, rate, 16_000)
         } finally {
             runCatching { codec?.stop() }; runCatching { codec?.release() }; runCatching { extractor.release() }
