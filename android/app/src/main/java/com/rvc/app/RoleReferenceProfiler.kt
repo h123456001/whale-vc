@@ -9,10 +9,8 @@ import android.net.Uri
 import com.rvc.app.nativeengine.GtcrnFft
 import java.io.File
 import java.nio.ByteOrder
-import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.sqrt
 
 /** Analyze up to ten seconds of a reference clip and store a bounded role-local profile. */
 object RoleReferenceProfiler {
