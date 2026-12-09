@@ -43,6 +43,8 @@ internal class LiveDecimator {
     private var previousInput = FloatArray(0)
     private var previousOutput = FloatArray(0)
 
+    fun reset() { previousInput = FloatArray(0); previousOutput = FloatArray(0) }
+
     /** A zero advance performs an independent full window (e.g. isolated calibration on another thread). */
     fun process(x: FloatArray, advance: Int = 0): FloatArray {
         val half = kernel.size / 2

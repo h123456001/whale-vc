@@ -77,6 +77,16 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Optional, user-enabled; onNotificationPosted is intentionally empty. -->
+        <service
+            android:name=".vinyl.VinylNotificationListener"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
+            <meta-data android:name="android.service.notification" android:resource="@xml/vinyl_notification_listener" />
+        </service>
+
         <!-- 通知栏「停止变声」广播接收器（后台态同样可达，不触发后台启动服务限制） -->
         <receiver
             android:name=".RvcStopReceiver"

@@ -752,7 +752,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     private val _downloadingRoleId = MutableStateFlow<String?>(null)
     val downloadingRoleId: StateFlow<String?> = _downloadingRoleId.asStateFlow()
 
-    data class BaseModelStatus(val hubertReady: Boolean, val rmvpeReady: Boolean, val fcpeReady: Boolean)
+    data class BaseModelStatus(val hubertReady: Boolean, val rmvpeReady: Boolean, val fcpeReady: Boolean, val vadReady:Boolean)
 
     private val _baseModelStatus = MutableStateFlow(readBaseModelStatus())
     val baseModelStatus: StateFlow<BaseModelStatus> = _baseModelStatus.asStateFlow()
@@ -763,6 +763,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             hubertReady = store.resolveHubert(core.filesDir) != null,
             rmvpeReady = store.resolveRmvpe(core.filesDir) != null,
             fcpeReady = store.resolveFcpe(core.filesDir) != null,
+            vadReady = store.resolveSileroVad(core.filesDir) != null,
         )
     }
 
@@ -2631,6 +2632,11 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     fun setDebugRms(v: String) { _debugRms.value = v; persistParams(); onParamsChanged() }
     fun setDebugIdx(v: String) { _debugIdx.value = v; persistParams(); onParamsChanged() }
     fun setDebugProt(v: String) { _debugProt.value = v; persistParams(); onParamsChanged() }
+    fun applyVoiceCalibration(plan: VoiceAutoCalibrator.Plan) {
+        setDebugKey(plan.pitchShift.toString())
+        setDebugIdx("%.2f".format(java.util.Locale.US,plan.indexRate))
+        setDebugProt("%.2f".format(java.util.Locale.US,plan.protect))
+    }
     fun setDebugF0(v: String) { _debugF0.value = v; onParamsChanged() }
     fun setDebugBrightness(v: Int) { _debugBrightness.value = v; onParamsChanged() }
 

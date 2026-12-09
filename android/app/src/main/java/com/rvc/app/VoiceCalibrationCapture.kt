@@ -1,0 +1,32 @@
+/*
+ * Copyright (C) 2026 WhaleVC contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+package com.rvc.app
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import androidx.core.content.ContextCompat
+
+/** User-triggered 3-second mono capture for voice calibration; never runs automatically. */
+object VoiceCalibrationCapture {
+    const val SAMPLE_RATE=16_000
+    const val DURATION_SECONDS=3
+    fun record3Seconds(context:Context):FloatArray {
+        check(ContextCompat.checkSelfPermission(context,Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){"请先授权麦克风"}
+        val min=AudioRecord.getMinBufferSize(SAMPLE_RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
+        require(min>0){"设备不支持 16kHz 校准录音"}
+        val shorts=ShortArray(SAMPLE_RATE*DURATION_SECONDS)
+        val recorder=AudioRecord(MediaRecorder.AudioSource.MIC,SAMPLE_RATE,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT,maxOf(min,shorts.size*2))
+        require(recorder.state==AudioRecord.STATE_INITIALIZED){recorder.release();"无法启动麦克风校准录音"}
+        try {
+            recorder.startRecording();var offset=0
+            while(offset<shorts.size){val n=recorder.read(shorts,offset,shorts.size-offset,AudioRecord.READ_BLOCKING);if(n<0)error("校准录音读取失败: $n");if(n==0)continue;offset+=n}
+            return FloatArray(shorts.size){shorts[it]/32768f}
+        } finally {runCatching{recorder.stop()};recorder.release()}
+    }
+}

@@ -169,7 +169,12 @@ cd android
   - [rvc-ui-](https://github.com/Mavic-png/rvc-ui-)：模型管理与界面组织
   - `v0.8.0` 液态玻璃交互参考：[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)（GPL-3.0）、[AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)（Apache-2.0）
 
-## 许可与红线
+## v0.8.0 Audio / Media preview (PR #72)
+
+The in-development audio experience adds a four-slot, locally imported soundboard for short voice effects, with overlay and duck modes. A user-selected local music track is streamed through a fixed 1 MiB SPSC buffer; playback uses Android MediaCodec/MediaExtractor rather than FFmpeg. Optional system-player controls use Android MediaSession and require the user to grant notification-listener access; no third-party music account is embedded.
+
+The PR also adds opt-in RNNoise residual ambience (off by default), optional SHA-256-verified Silero VAD model download/import with an instance-local energy fallback, six bounded Echidna rack presets, and a user-triggered three-second voice calibration flow. Mixing remains attached to the existing `rvc-playback` single-writer output path. These features are under PR #72 review and are not part of the published v0.7.0 release.
+
 
 - **开源协议**：App 源码以 **GPL-3.0** 开源（见 [`LICENSE`](LICENSE)）；第三方组件许可详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 - **项目红线**：
