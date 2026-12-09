@@ -74,7 +74,6 @@ fun BusScreen(
     val currentRoleId by vm.currentRoleId.collectAsStateWithLifecycle()
     val rackEnabled by vm.rackEnabled.collectAsStateWithLifecycle()
     val latencyMs by vm.latencyMs.collectAsStateWithLifecycle()
-    val engineOnnx by vm.engineOnnx.collectAsStateWithLifecycle()
     val captureName by vm.captureSourceName.collectAsStateWithLifecycle()
     val injectName by vm.injectSourceName.collectAsStateWithLifecycle()
     val injectRunning by vm.injectRunning.collectAsStateWithLifecycle()
@@ -201,7 +200,7 @@ fun BusScreen(
                         title = "处理",
                         value = buildString {
                             if (rackEnabled) append("机架 · ")
-                            append(if (engineOnnx) "RVC · HTP 变声" else "RVC · QNN 变声")
+                            append("RVC · 原生 48 kHz")
                         },
                         active = halActive,
                     )
@@ -353,7 +352,7 @@ fun BusScreen(
                     JumpRow(
                         title = "当前角色",
                         value = roles.firstOrNull { it.modelId == currentRoleId }?.name
-                            ?: if (engineOnnx) "ONNX 角色（内置胡桃）" else "未选择",
+                            ?: "未选择端上直导角色",
                         active = roles.isNotEmpty(),
                         onClick = onGoVoice,
                     )

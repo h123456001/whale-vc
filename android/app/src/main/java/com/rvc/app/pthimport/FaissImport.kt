@@ -18,6 +18,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object FaissImport {
+    const val MAX_DIM = 4096
+    const val MAX_NLIST = 262_144
+    const val MAX_CENTROID_BYTES = 128L * 1024 * 1024
 
     class Info(
         val d: Int, val nlist: Int, val ntotal: Long, val kept: Int, val lists: Int = nlist,
@@ -31,14 +34,32 @@ object FaissImport {
         return minOf(byArr, byMem).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
     }
 
-    private class Rd(i: InputStream) {
+    private class Rd(i: InputStream, val inputLength: Long? = null) {
         val s = BufferedInputStream(i, 1 shl 20)
+        var bytesRead: Long = 0
+            private set
+        private fun checkRemaining(n: Long) {
+            require(n >= 0) { "index 读取长度不能为负数" }
+            if (inputLength != null) {
+                require(bytesRead <= inputLength && n <= inputLength - bytesRead) { "索引文件截断或头部声明越界" }
+            }
+        }
         fun bytes(n: Int): ByteArray {
+            require(n >= 0) { "index 读取长度不能为负数" }
+            checkRemaining(n.toLong())
             val a = ByteArray(n); var o = 0
-            while (o < n) { val r = s.read(a, o, n - o); if (r < 0) throw IllegalArgumentException("index 文件不完整"); o += r }
+            while (o < n) { val r = s.read(a, o, n - o); if (r < 0) throw IllegalArgumentException("index 文件不完整"); o += r; bytesRead += r }
             return a
         }
-        fun skip(n0: Long) { var n = n0; while (n > 0) { val r = s.skip(n); if (r <= 0) { bytes(1); n-- } else n -= r } }
+        fun skip(n0: Long) {
+            require(n0 >= 0) { "index 跳过长度不能为负数" }
+            checkRemaining(n0)
+            var n = n0
+            while (n > 0) {
+                val r = s.skip(n)
+                if (r <= 0) { bytes(1); n-- } else { bytesRead += r; n -= r }
+            }
+        }
         fun u8() = bytes(1)[0].toInt() and 0xff
         fun i32() = ByteBuffer.wrap(bytes(4)).order(ByteOrder.LITTLE_ENDIAN).int
         fun i64() = ByteBuffer.wrap(bytes(8)).order(ByteOrder.LITTLE_ENDIAN).long
@@ -63,42 +84,82 @@ object FaissImport {
         return Hdr(d, nt, metric)
     }
 
-    fun convert(input: InputStream, out: File, cap: Int = 10000, maxLists: Int = 128, maxBytes: Long = Long.MAX_VALUE): Info {
-        val r = Rd(input)
+    fun convert(input: InputStream, out: File, cap: Int = 10000, maxLists: Int = 128, maxBytes: Long = Long.MAX_VALUE, inputLength: Long? = null): Info {
+        require(maxBytes >= 0) { "索引内存预算不能为负数" }
+        require(inputLength == null || inputLength >= 0) { "索引文件长度不能为负数" }
+        val r = Rd(input, inputLength)
         val h = r.fourcc()
         if (h == "IvSQ") throw IllegalArgumentException("这个索引是旧版 IVF-SQ 格式（IvSQ），暂不支持，可以不导入索引")
         if (h != "IwFl" && h != "IvFl" && h != "IwSq") throw IllegalArgumentException("不支持的 index 类型 $h（只支持 RVC 的 IVF-Flat / IVF-SQ），可以不导入索引")
         val hd = header(r)
         if (hd.metric != 1) throw IllegalArgumentException("只支持 L2 距离的 index")
         val d = hd.d
-        val nlist = r.i64().toInt(); r.i64()
+        require(d in 1..MAX_DIM) { "索引维度超出安全范围（d=$d，最大 $MAX_DIM）" }
+        val nlistLong = r.i64(); r.i64()
+        require(nlistLong in 1L..MAX_NLIST.toLong()) { "索引聚类数超出安全范围（nlist=$nlistLong）" }
+        val nlist = nlistLong.toInt()
         val qh = r.fourcc()
         if (qh != "IxF2" && qh != "IxFl") throw IllegalArgumentException("不支持的量化器 $qh")
         val qhd = header(r)
         val qn = r.i64()
-        if (qn != nlist.toLong() * d || qhd.d != d) throw IllegalArgumentException("聚类中心大小不符")
-        if (nlist <= 0 || d <= 0 || qn * 4 > Int.MAX_VALUE - 64L) throw IllegalArgumentException("聚类中心太大（nlist=$nlist, d=$d），可以不导入索引")
-        val cent = r.bytes((qn * 4).toInt())
-        if (h == "IwFl" || h == "IwSq") { val dm = r.u8(); r.skip(r.i64() * 8); if (dm == 2) r.skip(r.i64() * 16) }
-        else { r.u8(); r.skip(r.i64() * 8) }
+        val expectedQn = try { Math.multiplyExact(nlistLong, d.toLong()) } catch (e: ArithmeticException) { throw IllegalArgumentException("聚类中心元素数溢出", e) }
+        if (qn != expectedQn || qhd.d != d) throw IllegalArgumentException("聚类中心大小不符")
+        val centBytes = try { Math.multiplyExact(qn, 4L) } catch (e: ArithmeticException) { throw IllegalArgumentException("聚类中心字节数溢出", e) }
+        val headerMem = try { Math.addExact(Math.multiplyExact(centBytes, 2L), Math.multiplyExact(nlistLong, 8L)) }
+            catch (e: ArithmeticException) { throw IllegalArgumentException("索引头部内存预算溢出", e) }
+        require(centBytes <= MAX_CENTROID_BYTES) { "聚类中心超过安全内存上限（${centBytes} bytes）" }
+        require(headerMem <= maxBytes) { "索引头部超过内存预算（需要 $headerMem bytes，预算 $maxBytes）" }
+        if (inputLength != null) {
+            require(r.bytesRead <= inputLength && centBytes <= inputLength - r.bytesRead) { "索引文件截断或头部声明越界" }
+        }
+        require(centBytes <= Int.MAX_VALUE.toLong() - 8) { "聚类中心太大（nlist=$nlist, d=$d），可以不导入索引" }
+        val cent = r.bytes(centBytes.toInt())
+
+        fun checkedSkipBytes(count: Long, width: Long): Long = try {
+            Math.multiplyExact(count, width)
+        } catch (e: ArithmeticException) {
+            throw IllegalArgumentException("索引声明的跳过长度溢出", e)
+        }
+        if (h == "IwFl" || h == "IwSq") { val dm = r.u8(); r.skip(checkedSkipBytes(r.i64(), 8L)); if (dm == 2) r.skip(checkedSkipBytes(r.i64(), 16L)) }
+        else { r.u8(); r.skip(checkedSkipBytes(r.i64(), 8L)) }
         val sq = if (h == "IwSq") Sq.read(r, d) else null
         if (sq != null && r.i64().toInt() != sq.codeSize) throw IllegalArgumentException("IVF-SQ 编码长度不符，可以不导入索引")
         val byResidual = sq != null && r.u8() != 0
         val il = r.fourcc()
         if (il != "ilar") throw IllegalArgumentException("不支持的倒排表 $il")
-        if (r.i64().toInt() != nlist) throw IllegalArgumentException("倒排表数量不符")
-        val codeSize = r.i64().toInt()
+        val listCount = r.i64()
+        if (listCount != nlistLong) throw IllegalArgumentException("倒排表数量不符")
+        val codeSizeLong = r.i64()
+        require(codeSizeLong in 1L..Int.MAX_VALUE.toLong()) { "倒排表编码长度异常" }
+        val codeSize = codeSizeLong.toInt()
         if (sq == null && codeSize != d * 4) throw IllegalArgumentException("不是 Flat 编码（code_size=$codeSize）")
         if (sq != null && codeSize != sq.codeSize) throw IllegalArgumentException("IVF-SQ 编码长度不符（code_size=$codeSize，应为 ${sq.codeSize}），可以不导入索引")
         val sizes = LongArray(nlist)
         when (val kind = r.fourcc()) {
-            "full" -> { val n = r.i64().toInt(); for (i in 0 until n) sizes[i] = r.i64() }
-            "sprs" -> { val n = r.i64().toInt(); var i = 0; while (i < n) { sizes[r.i64().toInt()] = r.i64(); i += 2 } }
+            "full" -> {
+                val nLong = r.i64()
+                if (nLong != nlistLong) throw IllegalArgumentException("倒排表 full 条目数不符")
+                for (i in 0 until nlist) sizes[i] = r.i64()
+            }
+            "sprs" -> {
+                val nLong = r.i64()
+                require(nLong in 0L..(nlistLong * 2L) && nLong % 2L == 0L) { "倒排表 sprs 长度异常" }
+                repeat((nLong / 2).toInt()) {
+                    val index = r.i64()
+                    require(index in 0 until nlistLong) { "倒排表 sprs 下标越界" }
+                    val size = r.i64()
+                    require(size >= 0) { "倒排表大小异常" }
+                    sizes[index.toInt()] = size
+                }
+            }
             else -> throw IllegalArgumentException("不支持的倒排表格式 $kind")
         }
         if (sizes.any { it < 0 || it > Int.MAX_VALUE }) throw IllegalArgumentException("倒排表大小异常，可以不导入索引")
         val ntotal = sizes.sum()
-        val room = maxKeep(d, maxBytes)
+        val remainingBudget = (maxBytes - headerMem).coerceAtLeast(0L)
+        require(remainingBudget >= d.toLong() * 4L) { "索引倒排表内存预算不足以保留一个向量" }
+        val room = maxKeep(d, remainingBudget)
+
         val limit = minOf(maxOf(cap, 1), room)
         val memCapped = room < cap && ntotal > room
         var ratio = if (ntotal > limit) limit.toDouble() / ntotal else 1.0
@@ -159,7 +220,7 @@ object FaissImport {
     }
 
     fun convert(input: File, out: File, cap: Int = 10000, maxLists: Int = 128, maxBytes: Long = Long.MAX_VALUE): Info =
-        input.inputStream().buffered(1 shl 20).use { convert(it, out, cap, maxLists, maxBytes) }
+        input.inputStream().buffered(1 shl 20).use { convert(it, out, cap, maxLists, maxBytes, input.length()) }
 
     private class Sq(val qtype: Int, val d: Int, val codeSize: Int, val trained: FloatArray) {
         fun decode(c: ByteArray, v: FloatArray, off: Int) {

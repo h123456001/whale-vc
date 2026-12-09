@@ -1,5 +1,12 @@
 package com.rvc.app
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,130 +15,178 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 
-/**
- * 首次启动引导。
- *
- * 为什么需要：这 App 不是"装上就能用"——它需要①自备音色模型（放 /sdcard/models/）、
- * ②Root（虚拟麦克风靠 AudioPolicy 注入）、③在总线页手动"启动变声 + 开注入"。
- * 三件事任一没做，用户看到的就是"没声音"，而界面上没有任何地方一次讲清。
- *
- * 只显示一次（prefs `onboarded`）；调试页/设置页可随时回看要点。
- */
+/** First-run onboarding and a required permission gate shown whenever a required grant is missing. */
 @Composable
-fun OnboardingScreen(onDone: () -> Unit) {
+internal fun OnboardingScreen(
+    onDone: () -> Unit,
+    onSnapshotChanged: (PermissionSnapshot) -> Unit = {},
+) {
+    val context = LocalContext.current
+    var snapshot by remember { mutableStateOf(PermissionGate.snapshot(context)) }
+    var optionalInstallGranted by remember { mutableStateOf(PermissionGate.canInstallPackages(context)) }
+    var automaticAuthorization by remember { mutableStateOf(false) }
+    var requestedPermission by remember { mutableStateOf<RequiredPermission?>(null) }
+    var settingsPermissionPending by remember { mutableStateOf(false) }
+    var advanceAuthorization: (() -> Unit)? = null
+    val lifecycleOwner = LocalLifecycleOwner.current
+    fun refresh() {
+        snapshot = PermissionGate.snapshot(context)
+        optionalInstallGranted = PermissionGate.canInstallPackages(context)
+        onSnapshotChanged(snapshot)
+    }
+    fun finishRuntimePermission(permission: RequiredPermission, granted: Boolean) {
+        refresh()
+        requestedPermission = null
+        if (automaticAuthorization) {
+            if (granted) advanceAuthorization?.invoke() else automaticAuthorization = false
+        }
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refresh()
+                val waiting = requestedPermission
+                if (automaticAuthorization && settingsPermissionPending && waiting != null) {
+                    settingsPermissionPending = false
+                    if (waiting !in snapshot.missing()) {
+                        requestedPermission = null
+                        advanceAuthorization?.invoke()
+                    } else {
+                        requestedPermission = null
+                        automaticAuthorization = false
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> finishRuntimePermission(RequiredPermission.MICROPHONE, granted) }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> finishRuntimePermission(RequiredPermission.NOTIFICATIONS, granted) }
+    val storageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> finishRuntimePermission(RequiredPermission.ALL_FILES, granted) }
+
+    fun openSystemIntent(intent: Intent) {
+        runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
+    }
+    fun request(permission: RequiredPermission) {
+        requestedPermission = permission
+        settingsPermissionPending = permission == RequiredPermission.BACKGROUND_UNRESTRICTED ||
+            (permission == RequiredPermission.ALL_FILES && Build.VERSION.SDK_INT >= 33)
+        when (permission) {
+            RequiredPermission.MICROPHONE -> micLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+            RequiredPermission.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) else finishRuntimePermission(permission, true)
+            RequiredPermission.ALL_FILES -> if (Build.VERSION.SDK_INT >= 33) {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
+                runCatching { context.startActivity(intent) }.onFailure {
+                    openSystemIntent(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else storageLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+            RequiredPermission.BACKGROUND_UNRESTRICTED -> {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                runCatching { context.startActivity(intent) }.onFailure {
+                    openSystemIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                }
+            }
+        }
+    }
+    fun nextPermission() {
+        val next = snapshot.nextMissing()
+        if (next == null) {
+            automaticAuthorization = false
+            requestedPermission = null
+        } else request(next)
+    }
+    advanceAuthorization = { nextPermission() }
+
+    LaunchedEffect(Unit) { refresh() }
+    val missing = snapshot.missingCount()
     Column(
         Modifier
             .fillMaxSize()
             .background(GlassPalette.Bg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 40.dp),
-        verticalArrangement = Arrangement.Top,
+            .padding(horizontal = 20.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(
-            "鲸变",
-            fontSize = 34.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = GlassPalette.Ink,
-        )
-        Text(
-            "WhaleVC · 安卓实时 AI 变声",
-            fontSize = 13.sp,
-            color = GlassPalette.Ink3,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        Text(
-            "本地 RVC 推理 · 高通 NPU 加速 · 声音直接进微信/QQ/游戏",
-            fontSize = 12.sp,
-            color = GlassPalette.Ink3,
-            modifier = Modifier.padding(top = 4.dp),
-        )
-
-        Spacer(Modifier.height(28.dp))
-
-        StepRow(
-            index = "1",
-            title = "准备音色模型",
-            body = "把标准 RVC 模型目录放到 /sdcard/models/<名字>/，\n" +
-                "至少包含 hutao.onnx、hubert768v2.onnx、rmvpe.onnx、contentvec_10240.onnx。\n" +
-                "放好后回到「模型」页就能看到它。",
-        )
-        StepRow(
-            index = "2",
-            title = "授予 Root 权限",
-            body = "虚拟麦克风靠 AudioPolicy 注入实现，需要 Root\n" +
-                "（SukiSU / KernelSU / Magisk 均可）。\n" +
-                "没有 Root 时只能用本地监听与文件变声。",
-            tone = GlassPalette.Warn,
-        )
-        StepRow(
-            index = "3",
-            title = "开始变声",
-            body = "回「总线」页点「启动变声」，等状态变成「运行中」，\n" +
-                "再打开「注入」开关。之后在微信/QQ 里按住说话，\n" +
-                "对方听到的就是变声后的声音。",
-        )
-
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "提示：戴耳机效果最好；外放可能啸叫。设置页有「检查更新」，\n" +
-                "以后有新版本可以直接在 App 内升级。",
-            fontSize = 11.sp,
-            color = GlassPalette.Ink3,
-            modifier = Modifier.padding(top = 8.dp),
-        )
-
-        Spacer(Modifier.height(32.dp))
+        Text("进入鲸变前 · 权限准备", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = GlassPalette.Ink)
+        Text("完成 4 项必选权限后即可进入。麦克风用于实时变声；其余权限帮助导入本地模型并保障后台运行。", fontSize = 13.sp, color = GlassPalette.Ink2)
+        PermissionRow("麦克风权限", "实时变声采集必需", snapshot.microphone, "去授权") { request(RequiredPermission.MICROPHONE) }
+        PermissionRow("全部文件访问", "读取/导入 .pth、.index 与角色目录必需", snapshot.allFiles, "去授权") { request(RequiredPermission.ALL_FILES) }
+        PermissionRow("后台无限制", "忽略电池优化，降低 HyperOS/MIUI 后台中断风险", snapshot.backgroundUnrestricted, "去设置") { request(RequiredPermission.BACKGROUND_UNRESTRICTED) }
+        PermissionRow("常驻通知", "前台服务保活与通知栏停止入口必需", snapshot.notifications, "去授权") { request(RequiredPermission.NOTIFICATIONS) }
+        Text("推荐设置（可选）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = GlassPalette.Ink, modifier = Modifier.padding(top = 8.dp))
+        PermissionRow("应用内更新安装", "允许安装已校验的应用内更新", optionalInstallGranted, "去设置", optional = true) {
+            if (Build.VERSION.SDK_INT >= 26) openSystemIntent(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+        }
+        PermissionRow("应用权限与后台自启动", "可在系统应用信息中补充自启动、后台弹出等厂商选项", true, "打开", optional = true) {
+            openSystemIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+        }
         TextButton(
-            text = "知道了，开始使用",
-            onClick = onDone,
+            text = "一键逐项授权${if (missing > 0) "（还差 $missing 项）" else "（已完成）"}",
+            onClick = {
+                automaticAuthorization = true
+                nextPermission()
+            },
             modifier = Modifier.fillMaxWidth(),
         )
-        Spacer(Modifier.height(16.dp))
+        TextButton(
+            text = if (missing == 0) "进入鲸变" else "还差 $missing 项必选权限未授权",
+            onClick = { if (snapshot.allRequiredGranted()) onDone() },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text("所有权限均由系统弹窗/设置页授予；可选项不会阻断使用。", fontSize = 11.sp, color = GlassPalette.Ink3)
     }
 }
 
 @Composable
-private fun StepRow(
-    index: String,
+private fun PermissionRow(
     title: String,
-    body: String,
-    tone: Color = GlassPalette.Primary,
+    subtitle: String,
+    granted: Boolean,
+    action: String,
+    optional: Boolean = false,
+    onClick: () -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
-        Column(
-            Modifier
-                .size(26.dp)
-                .background(tone.copy(alpha = 0.18f), CircleShape),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(index, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = tone)
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(GlassPalette.Surface).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = GlassPalette.Ink)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, fontSize = 11.sp, color = GlassPalette.Ink3)
         }
-        Spacer(Modifier.width(14.dp))
-        Column {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = GlassPalette.Ink)
-            Text(
-                body,
-                fontSize = 12.sp,
-                color = GlassPalette.Ink2,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
+        Text(if (granted) "✓ 已授权" else if (optional) "可选" else "待授权", fontSize = 10.5.sp, color = if (granted) GlassPalette.Ok else GlassPalette.Warn)
+        if (!granted || optional) TextButton(text = action, onClick = onClick)
     }
 }

@@ -59,6 +59,19 @@ class PthImportTest {
             assertTrue(assertThrows(IllegalArgumentException::class.java) { PthImport.openPth(f) }.message!!.contains("64 MiB"))
         } finally { f.delete() }
     }
+    @Test fun pthImportRejectsForgedDeflateExpansion() {
+        val f = zip(mapOf("archive/data.pkl" to ByteArray(256 * 1024)))
+        try {
+            val bytes = f.readBytes(); val cd = bytes.indices.first { i ->
+                i + 4 <= bytes.size && bytes[i] == 0x50.toByte() && bytes[i + 1] == 0x4b.toByte() &&
+                    bytes[i + 2] == 0x01.toByte() && bytes[i + 3] == 0x02.toByte()
+            }
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).putInt(cd + 24, 16); f.writeBytes(bytes)
+            val error = assertThrows(IllegalArgumentException::class.java) { PthImport.openPth(f) }
+            assertTrue(error.message!!.contains("超过"))
+        } finally { f.delete() }
+    }
+
     @Test fun parsesAllPlanRowTypesAndRejectsMalformedLine() {
         val p = PthImport.parsePlan("R\tw\tw\tcopy\t2,2\nW\tw\t1\nB\tb\tact\tw\nA\ta\nF\tb")
         assertEquals(listOf('R', 'W', 'B', 'A', 'F'), p.rows.map { it.kind })

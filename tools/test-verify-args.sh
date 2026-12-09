@@ -26,6 +26,13 @@ mkdir -p "$FAKE/tools" "$FAKE/android" "$TMP/jdk/bin" "$TMP/sdk" "$TMP/home" "$T
 chmod +x "$TMP/jdk/bin/java"
 
 cp "$REPO/tools/verify.sh" "$FAKE/tools/verify.sh"
+cp "$REPO/tools/assert-r8-m1-keeps.py" "$FAKE/tools/assert-r8-m1-keeps.py"
+mkdir -p "$FAKE/android/app/build/outputs/mapping/prodRelease"
+printf '%s\n' \
+  'com.rvc.app.inject.WhaleShellMain -> com.rvc.app.inject.WhaleShellMain:' \
+  'com.rvc.app.inject.WhaleInjectorService -> com.rvc.app.inject.WhaleInjectorService:' \
+  'com.rvc.app.inject.WhaleShellBinderProvider -> com.rvc.app.inject.WhaleShellBinderProvider:' \
+  > "$FAKE/android/app/build/outputs/mapping/prodRelease/mapping.txt"
 printf '#!/bin/sh\nexit 0\n' > "$FAKE/tools/check-no-secrets.sh"
 chmod +x "$FAKE/tools/check-no-secrets.sh"
 

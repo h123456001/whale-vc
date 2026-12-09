@@ -108,7 +108,8 @@ class AudioRingBuffersTest {
         ring.write(FloatArray(4){1f});ring.read(FloatArray(8))
         ring.write(FloatArray(8){1f});val recovered=FloatArray(8);assertEquals(8,ring.read(recovered))
         assertEquals(0f,recovered[0],1e-6f);assertTrue(recovered[7]>.9f)
-        ring.write(FloatArray(40));assertEquals(1,ring.bufferedMs());assertEquals(1,ring.peakBufferedMs())
+        ring.write(FloatArray(40));assertEquals(0,ring.bufferedMs());assertEquals(0,ring.peakBufferedMs())
+        assertEquals(1,ring.bufferedMs(40_000));assertEquals(1,ring.peakBufferedMs(40_000))
     }
 
     @Test fun outputSpscConcurrencyPreservesSequence() {
@@ -135,11 +136,11 @@ class AudioRingBuffersTest {
         assertEquals(0L,ring.underrunCount())
     }
 
-    @Test fun defaultTripleThreadSwitchIsOffAndSingleModeSnapshotIsZero() {
+    @Test fun defaultTripleThreadSwitchIsOnAndEmptySnapshotIsSafe() {
         val source=File("src/main/java/com/rvc/app/AppAudioPreview.kt").let { if(it.exists())it else File("android/app/src/main/java/com/rvc/app/AppAudioPreview.kt") }.readText()
-        assertTrue(Regex("@Volatile\\s+var useTripleThreading: Boolean = false").containsMatchIn(source))
+        assertTrue(Regex("@Volatile\\s+var useTripleThreading: Boolean = true").containsMatchIn(source))
         val metrics=AppAudioPreview.threadingMetricsSnapshot()
-        assertEquals("single",metrics.threadingMode);assertEquals(0L,metrics.inputOverruns)
-        assertEquals(0,metrics.outRingPeakMs)
+        assertEquals("single",metrics.threadingMode)
+        assertEquals(0L,metrics.inputOverruns); assertEquals(0,metrics.outRingPeakMs)
     }
 }

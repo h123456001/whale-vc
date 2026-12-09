@@ -54,7 +54,7 @@ object PthImport {
                 ?: throw IllegalArgumentException("压缩包里没有 data.pkl")
             val prefix = pkl.name.removeSuffix("data.pkl")
             require(pkl.size <= Pickle.MAX_PICKLE_BYTES) { "data.pkl 超过 64 MiB 上限，疑似畸形文件" }
-            val pklBytes = zip.read(pkl.name)
+            val pklBytes = zip.readBounded(pkl.name, Pickle.MAX_PICKLE_BYTES)
             val rootAny = Pickle.parse(pklBytes)
             @Suppress("UNCHECKED_CAST")
             val root = rootAny as? Map<String, Any?>

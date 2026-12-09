@@ -11,11 +11,12 @@ import android.os.PerformanceHintManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import com.rvc.app.nativeengine.NativeEngineConfig
+import com.rvc.app.nativeengine.NativeModelStore
+import com.rvc.app.nativeengine.NativeRvcEngine
 
 /**
- * App 内试听链路：48k 麦克风 -> RVCStream(Python/QNN) -> 40k AudioTrack。
+ * App 内试听链路：48k 麦克风 → RNNoise/音频机架 → 原生 48kHz RVC 流式引擎 → AudioTrack。
  *
  * 仅使用 RECORD_AUDIO 与应用私有目录的模型/QNN 资产；不连接 HAL、
  * 不调用 su，也不改写任何 system/vendor/odm 分区。
@@ -38,15 +39,14 @@ object AppAudioPreview {
     }
 
     private const val INPUT_RATE = 48_000
-    private const val OUTPUT_RATE = 40_000
+    private const val OUTPUT_RATE = 48_000
     private const val INPUT_BLOCK = 960 // 20ms @ 48k，避免 AudioRecord 大块堆积
-    /** 三线程模式的播放块：20ms @40k = 800 采样。 */
-    private const val PLAY_BLOCK = 800
+    /** Native output and playback quantum: 20ms @48k. */
+    private const val PLAY_BLOCK = 960
     private const val PLAY_BLOCK_NANOS = 20_000_000L
 
     @Volatile private var running = false
-    /** Emergency rollback: the legacy single-thread path remains the default. */
-    @Volatile var useTripleThreading: Boolean = false
+    @Volatile var useTripleThreading: Boolean = true
     private var worker: Thread? = null
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
@@ -62,7 +62,7 @@ object AppAudioPreview {
         @Volatile var playbackThread: Thread? = null
         @Volatile var inferenceThread: Thread? = null
         @Volatile var inputRate = 48_000
-        @Volatile var outputRate = 40_000
+        @Volatile var outputRate = 48_000
         @Volatile var captureHandoff: DelayedCloseHandoff? = null
         @Volatile var playbackHandoff: DelayedCloseHandoff? = null
         fun wakeInput() { inferenceThread?.let(java.util.concurrent.locks.LockSupport::unpark) }
@@ -73,7 +73,7 @@ object AppAudioPreview {
             outputOverruns = output.overrunCount(),
             outputUnderruns = output.underrunCount(),
             inRingMs = input.bufferedMs(inputRate),
-            outRingMs = output.bufferedMs(outputRate),
+            outRingMs = output.bufferedMs(48_000),
             inRingPeakMs = input.peakBufferedMs(inputRate),
             outRingPeakMs = output.peakBufferedMs(outputRate),
         )
@@ -93,7 +93,7 @@ object AppAudioPreview {
      *   若两边都用同一把锁 → 「持锁 join，被 join 的线程在等锁」= 必然死锁，
      *   3 秒超时后会带着半清理的状态继续跑（比不加锁更危险）。
      *
-     * 规则：只用它保护**几下赋值**，绝不在持锁期间 join / 调用 Python / 做 IO。
+     * 规则：只用它保护几次引用赋值，绝不在持锁期间 join 或做 IO。
      */
     private val stateLock = Any()
 
@@ -123,7 +123,7 @@ object AppAudioPreview {
      *
      * 只跟踪单个 `worker` 字段是不够的：真机实测残留过 28 个线程，
      * 每次 start() 只 join 最后那一个，前面 27 个永远没人管。
-     * 这些线程都还握着麦克风 + 可能还在 Python 里 —— 必须能全部收敛。
+     * 这些线程可能仍持有麦克风或播放句柄 —— 必须能全部收敛并延迟释放。
      */
     private val liveWorkers = HashMap<Int, Thread>()
     /** Triple-mode audio children outlive their parent after a bounded join timeout. Track them too. */
@@ -153,7 +153,7 @@ object AppAudioPreview {
      * 当前会话代际。0 = 无活跃会话。
      *
      * 【P0-03】只在 [start] 里领号，在 worker 的 finally 里由**同代际**让位。
-     * 一切"改 worker 引用 / 清 recorder·player / reset Python"的动作都必须先校验它。
+     * 一切“改 worker 引用 / 清 recorder·player / 停止原生引擎”的动作都必须先校验世代。
      */
     @Volatile private var session: Int = 0
 
@@ -270,27 +270,10 @@ object AppAudioPreview {
         return PathProbe(inRate, inBuf, src, tsIn(rec), outRate, outBuf, under, tsText(trk), encName)
     }
 
-    /** 引擎选择：true=ONNX 角色（HTP/CPU，无需角色包），false=旧 QNN 角色包链路。 */
-    @Volatile var useOnnxRole: Boolean = true
+    @Volatile private var activeNativeEngine: NativeRvcEngine? = null
 
-    /** ONNX 角色变调（半音）。 */
-    @Volatile var onnxPitch: Float = 0f
-
-    /** ONNX 角色音色索引强度（0=关）。实测最优 0.2，见 RvcCore.DEFAULT_INDEX_RATE。 */
-    @Volatile var onnxIndexRate: Float = RvcCore.DEFAULT_INDEX_RATE
-
-    /** ONNX 角色 rms 包络混合比。实测 0.25 比 P9 默认 0.75 保真度高约 0.017。 */
-    @Volatile var onnxRmsMix: Float = 0.25f
-
-    /** 【v237/R3】F0 默认 CPU：HTP rmvpe 对拍未通过前不得作为正式路径。 */
-    @Volatile var onnxF0Backend: String = "cpu"
-
-    /** 【OPT-A】块长秒数：0.64=原版 / 0.32=半块流式（Debug 可切换）。 */
-    @Volatile var onnxBlockSec: String = "0.64"
-
-    /** Round13 Debug-only experiments; both are false in release/default sessions. */
-    @Volatile var onnxExperimentalRelativeGate: Boolean = false
-    @Volatile var onnxExperimentalIndex: Boolean = false
+    /** 原生引擎性能快照；引擎未运行时为 null。 */
+    fun nativePerf(): String? = activeNativeEngine?.takeIf { it.running }?.perf()
 
     fun start(
         context: Context,
@@ -315,8 +298,8 @@ object AppAudioPreview {
         //   保留这一句只是为了让用户在绝大多数情况下立刻看到提示、不必等几秒。
         if (PreviewSession.isDiagActive()) {
             PreviewSession.noteStartRejectedByDiag()
-            val msg = "诊断自检正在进行（占用 Python 引擎），请等它结束后再开启变声"
-            runCatching { core.logToPy("[p1-a] 拒绝启动：$msg") }
+            val msg = "诊断自检正在占用音频资源，请等它结束后再开启变声"
+            runCatching { core.logNative("[p1-a] 拒绝启动：$msg") }
             onStatus(msg)
             return
         }
@@ -347,18 +330,18 @@ object AppAudioPreview {
         }
         for (w in doomed) w.interrupt()
         // 主线程上不许 join（点"开启变声"会卡 → 观感就是卡死）。
-        // 让位已完成，pyLock 保证旧线程进不了 Python，隔离性不受影响。
+        // 让位已完成，session generation 保证旧 worker 不再持有输出写入权。
         val onMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
         if (!onMain) {
             for (w in doomed) {
-                // 每只最多等 3s：极限情况 Python 正在跑 0.64s 块 + HTP 排队。
+                // 每只最多等 3s：native ORT 当前 hop 与音频队列应安全结束。
                 runCatching { w.join(3000) }
             }
         }
         val stillAlive = doomed.count { it.isAlive }
         if (stillAlive > 0) {
             runCatching {
-                core.logToPy("[p0-03] $stillAlive 个旧 worker 未退出，靠 pyLock 隔离（prev=$prev）")
+                core.logNative("[p0-03] $stillAlive 个旧 worker 未退出，会在资源清理前继续受跟踪（prev=$prev）")
             }
             // 未退出的也要重新纳入跟踪，否则下一次又忘了它们。
             synchronized(stateLock) { doomed.filter { it.isAlive }.forEachIndexed { i, w ->
@@ -381,7 +364,7 @@ object AppAudioPreview {
                 "上一轮三线程音频子线程仍在收敛（$liveChildrenPending 个未返回），请稍等几秒再开启"
             else
                 "上一轮引擎仍在收敛（$pending 个 NPU 调用未返回），请稍等几秒再开启"
-            runCatching { core.logToPy("[p0-03] 拒绝启动：$msg") }
+            runCatching { core.logNative("[p0-03] 拒绝启动：$msg") }
             onStatus(msg)
             return
         }
@@ -403,12 +386,12 @@ object AppAudioPreview {
                 recorder = null
                 player = null
             }
-            val msg = "诊断自检正在进行（占用 Python 引擎），请等它结束后再开启变声"
-            runCatching { core.logToPy("[p1-a2] beginIfNoDiag 拒绝：诊断租约已生效，已完整回滚") }
+            val msg = "诊断自检正在占用音频资源，请等它结束后再开启变声"
+            runCatching { core.logNative("[p1-a2] beginIfNoDiag 拒绝：诊断租约已生效，已完整回滚") }
             onStatus(msg)
             return
         }
-        val tripleSession = if (useTripleThreading) ThreadingSession() else null
+        val tripleSession = ThreadingSession()
         synchronized(stateLock) {
             session = sid
             worker = null
@@ -426,6 +409,7 @@ object AppAudioPreview {
         val th = Thread({
             var rec: AudioRecord? = null
             var track: AudioTrack? = null
+            var nativeEngine: NativeRvcEngine? = null
             var rnnRef: java.lang.ref.WeakReference<RNNoiseDenoiser>? = null
             var adpfSession: PerformanceHintManager.Session? = null
             // 【v0.3.7】系统音频后处理器（AGC/NS/AEC）—— 必须在 try 外声明，
@@ -433,8 +417,12 @@ object AppAudioPreview {
             var aec: android.media.audiofx.AcousticEchoCanceler? = null
             var ns: android.media.audiofx.NoiseSuppressor? = null
             var agc: android.media.audiofx.AutomaticGainControl? = null
+            val failed = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    throw SecurityException("缺少麦克风权限，请先允许录音权限")
+                }
                 // 【ADPF 大核调度会话（API 31+，借鉴 mobile-rvc）】
                 // 向 Android PerformanceHintManager 申报音频推理线程与块预算目标，
                 // 防止切后台 / 微信前台时 HyperOS 将推理线程降频到能效小核引起延迟抖动。
@@ -442,66 +430,68 @@ object AppAudioPreview {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     runCatching {
                         val phm = context.getSystemService(PerformanceHintManager::class.java)
-                        val targetNs = when {
-                            !useOnnxRole -> 300_000_000L
-                            onnxBlockSec == "0.32" -> 240_000_000L
-                            else -> 480_000_000L
+                        val targetNs = when (core.prefs.getString("tier", "standard")) {
+                            "power_save" -> 500_000_000L
+                            "advanced" -> 250_000_000L
+                            else -> 300_000_000L
                         }
                         adpfSession = phm?.createHintSession(intArrayOf(Process.myTid()), targetNs)
                         adpfActive = adpfSession != null
-                        core.logToPy(
+                        core.logNative(
                             "[adpf] active=$adpfActive tid=${Process.myTid()} " +
                                 "targetMs=${targetNs / 1_000_000L} preferredRate=${phm?.preferredUpdateRateNanos}"
                         )
                     }.onFailure {
                         adpfActive = false
-                        core.logToPy("[adpf] 创建失败（已回退普通调度）: ${it.message}")
+                        core.logNative("[adpf] 创建失败（已回退普通调度）: ${it.message}")
                     }
                 }
                 WhaleVcTileService.requestSync(context)
-                // 【P0-03】create/info 也必须进门禁 —— 它们同样读写 Python 全局。
-                if (useOnnxRole) {
-                    onStatus("正在加载 ONNX 角色引擎…")
-                    val created = PreviewSession.withPy(sid) {
-                        core.pyOnnxCreate(
-                            useQnn = true,
-                            pitch = onnxPitch,
-                            rmsMix = onnxRmsMix,
-                            indexRate = onnxIndexRate,
-                            f0Backend = onnxF0Backend,
-                            blockSec = onnxBlockSec,
-                            experimentalRelativeGate = onnxExperimentalRelativeGate,
-                            experimentalIndex = onnxExperimentalIndex,
-                        )
-                        true
-                    }
-                    if (created == null) {
-                        // 已被更新的会话取代：直接放弃，不创建 AudioRecord
-                        onStatus("启动已取消（会话已被取代）")
-                        return@Thread
-                    }
-                    val inf = PreviewSession.withPy(sid) { core.pyOnnxInfo() }.orEmpty()
-                    onStatus("ONNX 角色就绪：$inf")
-                } else {
-                    onStatus("正在加载本地 RVC/QNN 引擎…")
-                    val created = PreviewSession.withPy(sid) {
-                        core.pyStreamCreate(
-                            profile = false,
-                            key = key,
-                            rms = rms,
-                            idx = indexRate,
-                            prot = protect,
-                            block = 64,
-                            nb = 12,
-                            roleDir = roleDir,
-                        )
-                        true
-                    }
-                    if (created == null) {
-                        onStatus("启动已取消（会话已被取代）")
-                        return@Thread
-                    }
+                onStatus("正在加载原生 48kHz 角色引擎…")
+                val selectedRoleDir = roleDir?.let { java.io.File(it) }
+                    ?: throw IllegalArgumentException("请先选择一个 M2 stream-qdq 角色")
+                val tier = when (core.prefs.getString("tier", "standard")?.lowercase()) {
+                    "power_save" -> NativeEngineConfig.Tier.POWER_SAVE
+                    "advanced" -> NativeEngineConfig.Tier.ADVANCED
+                    else -> NativeEngineConfig.Tier.STANDARD
                 }
+                val splice = when (core.prefs.getString("splice_mode", "FIXED_FADE")) {
+                    "SOLA" -> NativeEngineConfig.SpliceMode.SOLA
+                    else -> NativeEngineConfig.SpliceMode.FIXED_FADE
+                }
+                val f0Kind = if (core.prefs.getString("f0_backend", "rmvpe") == "fcpe") 1 else 0
+                val backend = if (core.prefs.getBoolean("qnn_enabled", false))
+                    NativeEngineConfig.BackendPreference.QNN else NativeEngineConfig.BackendPreference.ORT
+                val config = NativeEngineConfig(
+                    roleDir = selectedRoleDir,
+                    tier = tier,
+                    modelStore = NativeModelStore(),
+                    f0Kind = f0Kind,
+                    pitchShift = key.toFloat(),
+                    indexRate = 0.3f, // M3 实时检索口径；旧 Python DEFAULT_INDEX_RATE=0.2 不混用。
+                    protect = protect.coerceIn(0f, 0.5f),
+                    backend = backend,
+                    splice = splice,
+                    qnnContext = if (backend == NativeEngineConfig.BackendPreference.QNN) context.applicationContext else null,
+                )
+                nativeEngine = NativeRvcEngine(
+                    config = config,
+                    filesDir = context.filesDir,
+                    onOutput = { output ->
+                        // Native synExec callback is the only output-ring writer.
+                        tripleSession?.output?.write(output)
+                        engineProduced += output.size.toLong()
+                        if (output.isNotEmpty()) {
+                            var power = 0.0
+                            for (v in output) power += v.toDouble() * v
+                            outputLevel = kotlin.math.sqrt(power / output.size).toFloat()
+                        }
+                    },
+                    onStatus = onStatus,
+                )
+                nativeEngine!!.start()
+                activeNativeEngine = nativeEngine
+                onStatus("原生角色就绪：${selectedRoleDir.name} · ${tier.blockMs}ms")
 
                 // 【v233 关键修复：采集编码必须用 HAL 原生的 PCM16】
                 //
@@ -680,14 +670,14 @@ object AppAudioPreview {
                         else
                             "输出走耳机 → 已关闭系统 AGC/降噪/回声消除（保留原始麦克风信号）"
                     )
-                    core.logToPy(
+                    core.logNative(
                         "[fx] AEC=${aec?.enabled} NS=${ns?.enabled} AGC=${agc?.enabled} " +
                             "outDev=$outDevType speakerLike=$speakerLike " +
                             "（可用 AEC=${android.media.audiofx.AcousticEchoCanceler.isAvailable()}）"
                     )
                 }.onFailure {
                     // 部分厂商 ROM 会拒绝创建，不致命 —— 记录后继续
-                    core.logToPy("[fx] 设置系统音效失败: ${it.message}")
+                    core.logNative("[fx] 设置系统音效失败: ${it.message}")
                 }
                 track.play()
                 // 【v232 / E4-1】记录采集与播放实际路由到的设备。
@@ -696,405 +686,23 @@ object AppAudioPreview {
                 runCatching {
                     val rd = rec.routedDevice
                     val td = track.routedDevice
-                    core.logToPy(
+                    core.logNative(
                         "[e4-route] rec_dev=${rd?.type}/${rd?.productName}/${rd?.address} " +
                             "track_dev=${td?.type}/${td?.productName}/${td?.address} " +
                             "src=$capSrc name=${sourceName(capSrc)}"
                     )
                 }
-                onStatus(if (useOnnxRole)
-                    "ONNX 角色试听已启动（每 0.64s 出一段）"
-                else
-                    "App 内实时试听已启动（首段需等待模型前瞻）")
+                onStatus("原生 48 kHz 角色试听已启动（${tier.blockMs} ms hop）")
 
-                // ============ 【v0.3.6 关键修复：不再霸占麦克风】 ============
-                // 用户实测症状："这个软件直接抢了我的麦克风，他自己当麦克风了，
-                //   导致我其他软件根本就发不出语音"
-                //
-                // 根因（两条，缺一不可）：
-                //   ① Activity.onStop() 被刻意留空（原本为了"切走不停引擎"），
-                //      所以 App 退到后台后 AudioRecord 仍然 startRecording。
-                //      Android 的 AudioRecord 是**独占**资源，别的 App 抢不到焦点，
-                //      微信/录音机就录不到声音，或被系统静音。
-                //   ② 注入通道是**替换语义**（AudioPolicy LOOP_BACK 替掉原始麦克风），
-                //      一旦注册成功，目标 App 能且只能收到我们写入的 AudioTrack。
-                //      引擎没产出（模型崩/没启动）→ 目标 App 得到**纯静音**。
-                //
-                // 修复原则（按优先级）：
-                //   A. 只在我们真的能供上声音时才持有麦克风。
-                //   B. 引擎持续供不上 → 主动让路（释放麦克风 + 注销注入）。
-                //
-                // starveBlocks：连续多少个 20ms 读取周期引擎没吐出任何样本。
-                // 原先写死 8（按 0.64s/块估算），但主循环每 20ms 读一次，8 次仅 160ms，
-                // 连首个 640ms 块都没攒够就会必现误报。250 × 20ms = 5s 才符合真实失速判据。
-                var starveBlocks = 0
-                val STARVE_LIMIT = 250
-                var starvedOut = false
-
-                // ============ 【v0.4.0 新增：输入失效保护】 ============
-                // 上一版只防「引擎零输出」，漏了一种更坏的情况：
-                //   引擎有输出（因为喂进去的近静音特征它照样能"编"出声音），
-                //   但**麦克风读到的是坏数据** —— 于是 starveBlocks 被不断清零，
-                //   失速保护永远不触发，而目标 App 听到的是模型凭空编的"咿咿呀呀"。
-                // 真机证据（v42，20:13）：
-                //   [gain-k] ①read rms=0.00000~0.008  （正常说话 0.05~0.2）
-                //   engineRate 43027 样本/秒           （引擎很"健康"）
-                //   injectWritten 75s / 96s = 78%      （一直在写）
-                //   自检 6 类全 RMS=0                  （目标 App 收到静音）
-                // 根因是注入策略把本 App 自己的 AudioRecord 也接管了（自举自锁），
-                // 采集端拿到的是自己写进去的内容。策略侧已用 excludeMixRule 修掉，
-                // 这里补一层**运行时熔断**：真机上万一又出现，要立刻告诉用户并让路，
-                // 而不是让用户对着"变声在跑"的界面跟空气说话。
-                //
-                // 判据：注入开着、且连续 N 个 20ms 块都近乎全零（|x| < 1e-4）。
-                // 正常的静音环境底噪也有 1e-4~1e-2，精确到 1e-4 以下只有"数字静音"。
-                var silentBlocks = 0
-                val SILENT_LIMIT = 250          // 250 × 20ms = 5s
-                var silentWarned = false
-                // 【v234】回灌自激检测：外放时引擎输出会被自己的麦克风录回。
-                // 判据（真机实测的自激特征）：连续多块满足
-                //   · rms 恒定在 0.2~0.4（不随说话起伏）
-                //   · 无一帧静音（<1%）
-                //   · 平坦度 > 0.6（宽带，不是人声）
-                // 一旦命中就自动降低播放音量并提示，避免越滚越响。
-                var echoScore = 0
-                var echoWarned = false
-                // 【v233】PCM16 读取缓冲。采集已改为 HAL 原生 PCM16（见上方注释），
-                // 在这里转成 float 再走后续链路 —— 下游（RNNoise/机架/引擎）全部不变。
-                val pcm16 = ShortArray(INPUT_BLOCK)
-
-                // 【v0.6.0 阶段 2】默认仍走下面这条完整的单线程循环（行为与 v0.5.1 一致）。
-                // 仅当 Debug 开关打开时才走三线程 SPSC 管线。
-                if (tripleSession != null) {
-                    runTriplePipeline(
-                        tripleSession, sid, rec, track, capIsFloat, rnn, rack,
-                        core, context, onStatus,
-                    ) { pushNs ->
-                        lastBlockMs = (pushNs / 1_000_000L).coerceAtLeast(1L)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            adpfSession?.let { s2 -> runCatching { s2.reportActualWorkDuration(pushNs) } }
-                        }
-                    }
-                } else {
-                // 【P0-03】循环条件绑定**自己的代际**，不只是全局 running。
-                // 旧写法 while(running)：新一轮 start() 会把 running 置回 true，
-                // 于是旧 worker 发现 running=true 又继续跑 —— 两个 worker 同时
-                // 持有 AudioRecord（第二次 create 直接失败，现象是"启动后没声音"）。
-                while (PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
-                    // 【v233】按实际编码读取：PCM16 → 显式转 float（1/32768）；
-                    // FLOAT → 直接读。两者最终都落到同一个 input 数组，
-                    // 下游处理逻辑完全一致。
-                    val n: Int = if (capIsFloat) {
-                        rec.read(input, 0, input.size, AudioRecord.READ_BLOCKING)
-                    } else {
-                        val m = rec.read(pcm16, 0, pcm16.size)
-                        if (m > 0) {
-                            for (i in 0 until m) input[i] = pcm16[i] / 32768.0f
-                        }
-                        m
-                    }
-                    if (n <= 0) continue
-                    // 【v0.3.1 诊断：定位 pk=128 的放大来源】
-                    // 真机已确认 Python 侧收到的 x48 rms 高达 36~51、pk 恰好 128.0，
-                    // 而正常 PCM float 应在 [-1,1]。放大只可能发生在 Kotlin 内部这三步：
-                    //   rec.read → rnn.process → rack.process
-                    // 逐段打点，一次定位，不再靠猜。
-                    // 【v0.3.7 诊断重做】旧版只在前 8 个块打点，且要手动加日志才生效
-                    // —— 结果用户回传的日志里一条都没有，等于没诊断。
-                    // 现在还统计"贴顶比例"（|x| > 0.95 的样本占比），
-                    // 这是判断"是否被系统 AGC 压成方波"的直接指标：
-                    //   正常语音 < 0.1% ；被压成方波 > 5%
-                    if (n > 0) {
-                        var s = 0.0; var pk = 0.0; var clipped = 0
-                        for (i in 0 until n) {
-                            val v = input[i]
-                            s += v.toDouble() * v
-                            val av = kotlin.math.abs(v)
-                            if (av > pk) pk = av.toDouble()
-                            if (av > 0.95) clipped++
-                        }
-                        val r = kotlin.math.sqrt(s / n)
-                        clipAccum += clipped; clipTotal += n
-                        // 【v0.4.20a / 磨砂 UI】暴露输入电平给波形动画
-                        inputLevel = r.toFloat()
-                        // ---- 输入失效熔断 ----
-                        // 【P1-D】把"前台/后台"这个决定性因素纳入判定。
-                        // 真机证据（2026-11-10 07:54）：AppOps 把 RECORD_AUDIO 限制为
-                        // foreground，App 一退到后台，系统直接给 AudioRecord 返回静音，
-                        // 读到 rms=0.00000。此时如果笼统报"采集端被占用或没权限"，
-                        // 用户会去反复检查权限，而真正原因是"切后台了"。
-                        val fg = runCatching {
-                            val ai = context.applicationInfo
-                            (context.getSystemService(android.content.Context.ACTIVITY_SERVICE)
-                                as android.app.ActivityManager)
-                                .runningAppProcesses?.firstOrNull { it.pid == android.os.Process.myPid() }
-                                ?.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-                        }.getOrDefault(false)
-                        // ---- 【v231 / 决定性取证：采集到的到底是不是人声】----
-                        // 为什么必须在 Kotlin 侧也判一次：连续几轮我只看 Python 侧的
-                        // in_rms / f0，而这两个都是**派生量**，无法区分「说话」与
-                        // 「稳态噪声」。真机实测（2026-11-16 20:37 的 live_capture.wav）：
-                        //   谱平坦度 p50 = 0.695（真人语音 0.46，白噪声 ≈1.0）
-                        //   峰度        = 2.68（高斯=3.0，语音 >4）
-                        //   20ms 帧 rms 最低 0.09，全程没有一帧静音（说话必有词间静音）
-                        //   VAD 判为人声的帧 = 0 / 476
-                        // 也就是说：麦克风拿到的是近似高斯的稳态噪声，不是语音。
-                        // 这里用同样三个量在设备上直接算，不必等回传 wav。
-                        runCatching {
-                            var cross = 0
-                            var prev = input[0]
-                            for (i in 1 until n) {
-                                if ((prev >= 0f) != (input[i] >= 0f)) cross++
-                                prev = input[i]
-                            }
-                            // 过零率（8k 语音典型 0.05~0.15，宽带噪声 >0.15）
-                            val zcr = cross.toDouble() / n
-                            // 峰度：语音 >4（尖峰），高斯 ≈3，本机实测 2.68
-                            var m2 = 0.0; var m4 = 0.0
-                            for (i in 0 until n) {
-                                val d = (input[i] - r).toDouble()
-                                val d2 = d * d
-                                m2 += d2; m4 += d2 * d2
-                            }
-                            m2 /= n; m4 /= n
-                            val kurt = if (m2 > 1e-12) m4 / (m2 * m2) else 0.0
-                            if (vaCount < 8 || vaCount % 200 == 0) {
-                                core.logToPy(
-                                    "[vad] t=${System.currentTimeMillis()} n=$n " +
-                                        "rms=${"%.4f".format(r)} pk=${"%.4f".format(pk)} " +
-                                        "zcr=${"%.4f".format(zcr)} kurt=${"%.2f".format(kurt)} " +
-                                        "src=${sourceName(capSrc)} enc=${if (capIsFloat) "FLOAT" else "PCM16"} " +
-                                        "recDev=${runCatching { rec.routedDevice?.productName }.getOrNull()}"
-                                )
-                            }
-                            vaCount++
-                            // 【v234】回灌自激判定：rms 恒定在 0.2~0.4、宽带(zcr 高)、
-                            // 且这一块几乎没有静音帧 —— 三条同时成立就累计。
-                            // 说话时 rms 会大幅起伏、必有大段静音，所以不会误判。
-                            var zeroFrames = 0
-                            var totFrames = 0
-                            var kk = 0
-                            while (kk + 160 <= n) {
-                                var ss = 0.0
-                                for (j in 0 until 160) ss += input[kk + j] * input[kk + j]
-                                if (kk > 0) { /* no-op */ }
-                                if (kotlin.math.sqrt(ss / 160) < 0.01) zeroFrames++
-                                totFrames++
-                                kk += 160
-                            }
-                            val silFrac = if (totFrames > 0) zeroFrames.toDouble() / totFrames else 1.0
-                            val echoLike = r in 0.18..0.45 && zcr > 0.10 && silFrac < 0.02
-                            if (echoLike) echoScore++ else if (echoScore > 0) echoScore--
-                            if (!echoWarned && echoScore >= 8 && speakerLike) {
-                                echoWarned = true
-                                // 直接压下播放音量，切断自激的增益环
-                                runCatching { track.setVolume(0.25f) }
-                                core.logToPy(
-                                    "[echo] 检测到自激回灌（echoScore=$echoScore rms=%.3f zcr=%.3f " +
-                                        "sil=%.2f%%）→ 已把本地播放音量降到 25%%".format(
-                                            r, zcr, silFrac * 100)
-                                )
-                                onStatus(
-                                    "检测到外放声音被麦克风录回（自激）。已自动降低播放音量。" +
-                                        "建议改用耳机，变声质量会明显更好。"
-                                )
-                            }
-                        }
-                        if (pk < 1e-4) {
-                            silentBlocks++
-                            // 【v229 / E5-1 / E5-2】全零读数时记录时间戳与系统态。
-                            // 关键区分：是"系统把我的录音静音了"（isClientSilenced），
-                            // 还是"麦克风有信号但读到了 0"（设备/权限问题）。
-                            // 只在前 20 次落盘，避免日志被刷爆。
-                            if (silentBlocks <= 20) {
-                                val silenced = runCatching {
-                                    val am = context.getSystemService(
-                                        android.content.Context.AUDIO_SERVICE)
-                                        as android.media.AudioManager
-                                    am.activeRecordingConfigurations.any {
-                                        it.clientAudioSource == MediaRecorder.AudioSource.VOICE_RECOGNITION &&
-                                            it.isClientSilenced
-                                    }
-                                }.getOrDefault(false)
-                                core.logToPy(
-                                    "[e5-zero] t=${System.currentTimeMillis()} " +
-                                        "n=${silentBlocks} recState=${rec.recordingState} " +
-                                        "silenced=$silenced fg=$fg"
-                                )
-                            }
-                        } else {
-                            silentBlocks = 0
-                            silentWarned = false
-                        }
-                        if (!silentWarned && silentBlocks >= SILENT_LIMIT &&
-                            VirtualMicEngine.isRunning()) {
-                            silentWarned = true
-                            runCatching {
-                                core.logToPy(
-                                    "[input-dead] 连续 ${silentBlocks} 个块麦克风全零" +
-                                        "（pk<1e-4）foreground=$fg，" +
-                                        "判定采集端已被接管/无权限/后台静音"
-                                )
-                            }
-                            runCatching { VirtualMicEngine.release(context) }
-                            onStatus(
-                                if (fg) {
-                                    // 前台还全零 → 才是真正的"被别的 App 占用 / 无权限"
-                                    "麦克风连续 5 秒读到全零 —— 采集端被其他应用占用或权限被拒，" +
-                                        "已自动关闭注入并恢复原始麦克风。请确认没有别的 App 正在录音。"
-                                } else {
-                                    // 后台全零 → 系统限制，不是故障。说清楚，别让用户去查权限。
-                                    "已切到后台：系统把本应用的录音限制为「仅前台」，" +
-                                        "读到的是静音，因此自动关闭了注入。" +
-                                        "需要在使用微信/游戏时变声，请保持前台服务开启后再试。"
-                                }
-                            )
-                        }
-                        if (dbgCount < 4 || (dbgCount % 50 == 0)) {
-                            core.logToPy(
-                                "[gain-k] ①read n=$n rms=${"%.5f".format(r)} " +
-                                    "pk=${"%.5f".format(pk)} clip=${"%.2f".format(100.0 * clipped / n)}% " +
-                                    "累计贴顶=${"%.3f".format(100.0 * clipAccum / clipTotal)}%"
-                            )
-                        }
-                        dbgCount++
-                    }
-                    var block = input
-                    var nproc = n
-                    if (rnn != null && n > 0) {
-                        val m = rnn.process(input, rnnOut)
-                        if (m > 0) {
-                            block = rnnOut; nproc = m
-                            if (gainProbe < 8) {
-                                var s = 0.0; var pk = 0.0
-                                for (i in 0 until m) { val v = rnnOut[i]; s += v.toDouble() * v; if (kotlin.math.abs(v) > pk) pk = kotlin.math.abs(v).toDouble() }
-                                core.logToPy("[gain-k] ② rnnoise n=$m rms=${"%.5f".format(kotlin.math.sqrt(s / m))} pk=${"%.5f".format(pk)}")
-                            }
-                        }
-                    }
-                    if (rack != null && nproc > 0) {
-                        // 先记下机架输入峰值（机架会原地写 rackOut，之后 block 就被换掉了）
-                        var preRackPk = 0.0
-                        for (i in 0 until nproc) {
-                            val v = kotlin.math.abs(block[i]).toDouble()
-                            if (v > preRackPk) preRackPk = v
-                        }
-                        if (rackBypassed) {
-                            // 已判定异常 → 本会话直接跳过机架，不再处理
-                        } else if (rack.process(block, rackOut, nproc)) {
-                            block = rackOut
-                            if (gainProbe < 8) {
-                                var s = 0.0; var pk = 0.0
-                                for (i in 0 until nproc) { val v = rackOut[i]; s += v.toDouble() * v; if (kotlin.math.abs(v) > pk) pk = kotlin.math.abs(v).toDouble() }
-                                core.logToPy("[gain-k] ③ rack n=$nproc rms=${"%.5f".format(kotlin.math.sqrt(s / nproc))} pk=${"%.5f".format(pk)}")
-                                gainProbe++
-                            }
-                            // 【v0.3.3 机架自动体检：把"猜"换成"自愈"】
-                            // 机架是 Kotlin 侧最后一个可能放大信号的环节
-                            // （makeup gain / EQ / 压缩器姿态都会推高电平）。
-                            // 连续 3 块输出峰值 > 输入峰值×2.5 且 >1.0 → 判定异常，
-                            // 立即旁路并落盘原因，不让削波噪声继续进模型。
-                            var outPk = 0.0
-                            for (i in 0 until nproc) {
-                                val v = kotlin.math.abs(rackOut[i]).toDouble()
-                                if (v > outPk) outPk = v
-                            }
-                            if (preRackPk > 1e-4 && outPk > preRackPk * 2.5 && outPk > 1.0) {
-                                rackBadCount++
-                                if (rackBadCount >= 3) {
-                                    rackBypassed = true
-                                    core.logToPy(
-                                        "[rack] 机架增益异常 in_pk=%.3f -> out_pk=%.3f，已自动旁路"
-                                            .format(preRackPk, outPk))
-                                }
-                            } else {
-                                rackBadCount = 0
-                            }
-                        }
-                    } else if (gainProbe < 8) {
-                        gainProbe++
-                    }
-                    val bytes = ByteArray(nproc * 4)
-                    ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-                        .put(block, 0, nproc)
-                    // 【P0-03 核心】push 一次 0.64s 块的推理，是整条链路里最长的一次
-                    // Python 占用。它必须全程持锁，否则新会话的 create() 会与它并发
-                    // 改写同一份模块级全局（_ROLE/_ACC/_OUT…）→ 状态错乱 / 静音。
-                    // null = 已被新会话取代，本次什么都不做、直接退出循环。
-                    val tPush0 = SystemClock.elapsedRealtimeNanos()
-                    val out = PreviewSession.withPy(sid) {
-                        if (useOnnxRole) core.pyOnnxPush(bytes) else core.pyStreamPush(bytes)
-                    }
-                    val pushNs = SystemClock.elapsedRealtimeNanos() - tPush0
-                    if (out == null) {
-                        break       // 旧代际，让位
-                    }
-                    // 仅在真正触发神经网络推理的块上报 ADPF 与更新耗时（排除 <10ms 的纯积攒/静音短路帧，
-                    // 避免把均值拉低到 0.2ms 误导调度器把线程挪到小核）。
-                    if (pushNs >= 10_000_000L) {
-                        lastBlockMs = (pushNs / 1_000_000L).coerceAtLeast(1L)
-                        val session = adpfSession
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && session != null) {
-                            runCatching { session.reportActualWorkDuration(pushNs) }
-                        }
-                    }
-                    if (out.isNotEmpty()) {
-                        // 有产出就清零失速计数 —— 说明引擎是活的
-                        starveBlocks = 0
-                        engineProduced += (out.size / 4).toLong()
-                        val samples = FloatArray(out.size / 4)
-                        ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(samples)
-                        // 【v0.4.20a / 磨砂 UI】暴露输出电平给波形动画
-                        runCatching {
-                            var so = 0.0
-                            for (v in samples) so += v.toDouble() * v
-                            outputLevel = kotlin.math.sqrt(so / samples.size).toFloat()
-                        }
-                        // ① 本地扬声器播放（原有的试听通路）
-                        // 【v229 / E4-3】静音自检时跳过本地播放，但保留注入。
-                        // 这样能单独验证"扬声器→麦克风"这条声学回灌路径。
-                        if (!muteLocalPlayback) {
-                            track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                        }
-                        // ② 同时灌进虚拟声卡注入通道（若已开启）
-                        //    RVC 输出是 40k float，注入通道是 48k PCM16，
-                        //    writeRvcOutput 内部做重采样 + 软削波。
-                        if (VirtualMicEngine.isRunning()) {
-                            val w = VirtualMicEngine.writeRvcOutput(
-                                samples, OUTPUT_RATE, injectGain,
-                            )
-                            if (w > 0) injectWritten += w
-                        }
-                    } else {
-                        // 【v0.3.6】引擎这一块没吐出任何东西。
-                        // 注意：用户不说话时块级静音门本来就会返回空，这是**正常**行为，
-                        // 所以不能一空就报故障 —— 必须连续空够久才判定"引擎失速"。
-                        starveBlocks++
-                        if (starveBlocks == STARVE_LIMIT && !starvedOut) {
-                            starvedOut = true
-                            // 连续 8 块（约 5s）零输出 → 判定引擎失速。
-                            // 若此时注入通道还开着，目标 App 正在听的就是**纯静音**，
-                            // 这正是用户报的"其他软件根本发不出语音"。立即让路。
-                            val injectOn = VirtualMicEngine.isRunning()
-                            if (injectOn) {
-                                runCatching { VirtualMicEngine.release(context) }
-                                onStatus(
-                                    "引擎约 5 秒无输出，注入会让对方听到静音 —— " +
-                                        "已自动关闭注入，恢复原始麦克风"
-                                )
-                            } else {
-                                onStatus("引擎约 5 秒无输出，请检查模型是否加载失败")
-                            }
-                            runCatching {
-                                core.logToPy(
-                                    "[starve] 连续 ${STARVE_LIMIT} 块零输出 injectWasOn=$injectOn"
-                                )
-                            }
-                        }
-                    }
-                }
-                }   // end single-thread path
+                // M3 零输出熔断在 runTriplePipeline 按 engineProduced 的单调计数追踪。
+                // 输入全零熔断与回灌检测也在 capture 子线程中实现；这里不保留 Python 单线程死变量。
+                // M3 production path: native inference on the dedicated SPSC pipeline.
+                runTriplePipeline(
+                    tripleSession, sid, rec, track, capIsFloat, rnn, rack,
+                    core, context, onStatus, nativeEngine!!, tier.blockSamples, failed,
+                )
             } catch (t: Throwable) {
+                failed.set(true)
                 Log.e(TAG, "preview failed", t)
                 onStatus("试听失败：${t.message ?: t.javaClass.simpleName}")
             } finally {
@@ -1102,6 +710,9 @@ object AppAudioPreview {
                 // 调 rnn·rack / 写 track·writeRvcOutput，之后才释放这些资源。
                 var captureGroupHandedOff = false
                 var playbackHandedOff = false
+                // Stop inference executors and close their owned model sessions before releasing audio IO.
+                runCatching { nativeEngine?.stop(silent = failed.get()) }
+                if (activeNativeEngine === nativeEngine) activeNativeEngine = null
                 tripleSession?.let { sess ->
                     sess.stopping = true
                     runCatching { rec?.stop() }
@@ -1166,24 +777,14 @@ object AppAudioPreview {
                     runCatching { EchidnaRack.release() }
                 }
 
-                // 【P0-03】只有 owner 才能清共享引用 + 动 Python 全局。
-                // 旧实现无条件 `recorder = null; player = null` 且无条件 pyOnnxReset()
-                // —— 旧 worker 迟到走到这里，会把新会话的 recorder/player 清成 null
-                // （stop() 再也停不掉真资源 → 麦克风被永久占用），
-                // 并把新会话刚 create 好的 Python 全局清空（→ 突然静音）。
-                if (PreviewSession.endIfOwner(sid) {
-                        if (useOnnxRole) core.pyOnnxReset() else core.pyStreamStop()
-                    }
-                ) {
+                // Only the owning generation may clear shared audio handles.
+                if (PreviewSession.endIfOwner(sid) {}) {
                     synchronized(stateLock) {
-                        // 再确认一次：resetIfOwner 已让位，这里仅当自己确实是"最后一任"
                         recorder = null
                         player = null
                     }
                 } else {
-                    runCatching {
-                        core.logToPy("[p0-03] 旧会话 finally 跳过 reset（session=$sid 已被取代）")
-                    }
+                    core.logNative("[native] 旧会话 finally 跳过共享句柄清理（session=$sid 已被取代）")
                 }
 
                 // 让位 + 标记退出。顺序：
@@ -1217,20 +818,19 @@ object AppAudioPreview {
                 running = false
             }
             PreviewSession.abandon(sid)
-            runCatching { core.logToPy("[p0-03] worker 启动失败，已回滚: ${t.message}") }
+            runCatching { core.logNative("[p0-03] worker 启动失败，已回滚: ${t.message}") }
             onStatus("试听启动失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
 
     /**
-     * 【v0.6.0 阶段 2】三线程 SPSC 管线（Debug 实验，默认关闭）。
+     * M3 三线程 SPSC 管线，采集/推理/播放各司其职，生产默认启用。
      *
      * 线程职责严格分离：
-     *   · rvc-capture(-19)  ：只读 AudioRecord、跑 rnn/rack、投递 inputRing；绝不碰 Python、
-     *                         绝不调用 track.write / writeRvcOutput。
-     *   · 本函数所在线程(-16)：唯一持 pyLock 的推理线程，消费 inputRing、写 outputRing。
-     *   · rvc-playback(-19) ：唯一调用 track.write 与 VirtualMicEngine.writeRvcOutput 的线程，
-     *                         保护 RvcResampler / InjectComfortNoise / sinkStream 的单写者状态。
+     *   · rvc-capture(-19)：只读 AudioRecord、跑 RNNoise/机架、投递 inputRing；不写播放设备。
+     *   · 本函数线程：唯一消费 inputRing 并聚齐 native hop，再调用 submitHop。
+     *   · rvc-playback(-19)：唯一调用 track.write 与 VirtualMicEngine.writeRvcOutput 的线程，
+     *                        保持 RvcResampler / InjectComfortNoise / sinkStream 的单写者状态。
      */
     private fun runTriplePipeline(
         sess: ThreadingSession,
@@ -1243,7 +843,9 @@ object AppAudioPreview {
         core: RvcCore,
         context: Context,
         onStatus: (String) -> Unit,
-        onPushMeasured: (Long) -> Unit,
+        nativeEngine: NativeRvcEngine,
+        hopSamples: Int,
+        failed: java.util.concurrent.atomic.AtomicBoolean,
     ) {
         sess.inputRate = INPUT_RATE
         sess.outputRate = OUTPUT_RATE
@@ -1256,7 +858,10 @@ object AppAudioPreview {
         }
         val readPolicy = CaptureReadPolicy(
             park = { java.util.concurrent.locks.LockSupport.parkNanos(it) },
-            fail = { reason -> signalTripleFatal(sess, IllegalStateException(reason), onStatus, "采集失败") },
+            fail = { reason ->
+                failed.set(true)
+                signalTripleFatal(sess, IllegalStateException(reason), onStatus, "采集失败")
+            },
         )
         sess.captureHandoff = captureClose
         sess.playbackHandoff = playbackClose
@@ -1315,7 +920,7 @@ object AppAudioPreview {
                     if (!echoWarned && echoScore >= 8) {
                         echoWarned = true
                         runCatching { track.setVolume(0.25f) }
-                        core.logToPy("[echo] 三线程模式检测到自激，已把本地播放音量降到 25%")
+                        core.logNative("[echo] 三线程模式检测到自激，已把本地播放音量降到 25%")
                         onStatus("检测到外放声音被麦克风录回（自激）。已自动降低播放音量。")
                     }
                     var block = captureBuf
@@ -1332,7 +937,7 @@ object AppAudioPreview {
                             var outPk = 0.0
                             for (i in 0 until nproc) { val v = kotlin.math.abs(rackOut[i]).toDouble(); if (v > outPk) outPk = v }
                             if (prePk > 1e-4 && outPk > prePk * 2.5 && outPk > 1.0) {
-                                if (++rackBad >= 3) { rackBypassed = true; core.logToPy("[rack] 机架增益异常，三线程模式已旁路") }
+                                if (++rackBad >= 3) { rackBypassed = true; core.logNative("[rack] 机架增益异常，三线程模式已旁路") }
                             } else rackBad = 0
                         }
                     }
@@ -1348,6 +953,7 @@ object AppAudioPreview {
                 }
             } catch (t: Throwable) {
                 if (!sess.stopping) {
+                    failed.set(true)
                     Log.e(TAG, "capture failed", t)
                     signalTripleFatal(sess, t, onStatus, "采集失败")
                 }
@@ -1384,6 +990,7 @@ object AppAudioPreview {
                 }
             } catch (t: Throwable) {
                 if (!sess.stopping) {
+                    failed.set(true)
                     Log.e(TAG, "playback failed", t)
                     signalTripleFatal(sess, t, onStatus, "播放失败")
                 }
@@ -1406,54 +1013,51 @@ object AppAudioPreview {
         }
         capture.start()
         playback.start()
-        onStatus("三线程音频管线已启动（实验）")
+        onStatus("三线程原生音频管线已启动")
 
-        var starveBlocks = 0
-        var starvedOut = false
+        val hop = FloatArray(hopSamples)
+        var hopLen = 0
+        var nextHopAt = 0L
+        var lastOutputCount = engineProduced
+        var lastOutputAtNs = SystemClock.elapsedRealtimeNanos()
+        var starvationReleased = false
+        val starveTimeoutNs = 5_000_000_000L
         try {
             while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
-                // 消费侧合法快进：积压 >=32 槽（640ms）时整步进丢 11 槽（220ms）。
+                val nowNs = SystemClock.elapsedRealtimeNanos()
+                val producedNow = engineProduced
+                if (producedNow != lastOutputCount) {
+                    lastOutputCount = producedNow
+                    lastOutputAtNs = nowNs
+                    starvationReleased = false
+                } else if (!starvationReleased && nowNs - lastOutputAtNs >= starveTimeoutNs && VirtualMicEngine.isRunning()) {
+                    starvationReleased = true
+                    val reason = "[starve] 原生引擎连续 5s 零输出"
+                    releaseInjectAsync(context, core, reason)
+                    onStatus("$reason —— 已自动关闭注入并恢复原始麦克风。")
+                }
                 if (sess.input.bufferedSlots() >= 32) sess.input.skipOldest()
                 val n = sess.input.poll(inferBuf)
                 if (n <= 0) {
                     java.util.concurrent.locks.LockSupport.parkNanos(2_000_000L)
                     continue
                 }
-                val bytes = ByteArray(n * 4)
-                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(inferBuf, 0, n)
-                val tPush0 = SystemClock.elapsedRealtimeNanos()
-                val out = PreviewSession.withPy(sid) {
-                    if (useOnnxRole) core.pyOnnxPush(bytes) else core.pyStreamPush(bytes)
-                }
-                val pushNs = SystemClock.elapsedRealtimeNanos() - tPush0
-                if (out == null) break
-                if (pushNs >= 10_000_000L) onPushMeasured(pushNs)
-                if (out.isNotEmpty()) {
-                    starveBlocks = 0
-                    engineProduced += (out.size / 4).toLong()
-                    val samples = FloatArray(out.size / 4)
-                    ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(samples)
-                    var so = 0.0
-                    for (v in samples) so += v.toDouble() * v
-                    outputLevel = kotlin.math.sqrt(so / samples.size).toFloat()
-                    sess.output.write(samples)
-                } else {
-                    starveBlocks++
-                    if (starveBlocks == STARVE_LIMIT && !starvedOut) {
-                        starvedOut = true
-                        if (VirtualMicEngine.isRunning()) {
-                            releaseInjectAsync(context, core, "[starve] 连续 $STARVE_LIMIT 块零输出")
-                            onStatus("引擎约 5 秒无输出，注入会让对方听到静音 —— 已自动关闭注入。")
-                        } else {
-                            onStatus("引擎约 5 秒无输出，请检查模型是否加载失败")
-                        }
+                var off = 0
+                while (off < n) {
+                    val take = minOf(hop.size - hopLen, n - off)
+                    System.arraycopy(inferBuf, off, hop, hopLen, take)
+                    hopLen += take
+                    off += take
+                    if (hopLen == hop.size) {
+                        nextHopAt = SystemClock.elapsedRealtimeNanos()
+                        nativeEngine.submitHop(hop.copyOf(), nextHopAt)
+                        hopLen = 0
                     }
                 }
             }
         } finally {
             sess.stopping = true
             sess.interruptAndUnpark()
-
         }
     }
 
@@ -1474,7 +1078,7 @@ object AppAudioPreview {
 
     /** 熔断释放会阻塞 12s（su waitFor），必须离开实时线程异步执行。 */
     private fun releaseInjectAsync(context: Context, core: RvcCore, reason: String) {
-        runCatching { core.logToPy("$reason → 异步关闭注入") }
+        runCatching { core.logNative("$reason → 异步关闭注入") }
         Thread({
             runCatching { VirtualMicEngine.release(context) }
         }, "rvc-inject-release").apply { isDaemon = true }.start()

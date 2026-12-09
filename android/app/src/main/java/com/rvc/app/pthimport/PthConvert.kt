@@ -16,6 +16,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.StatFs
 import com.rvc.app.ArchivePathSafety
+import com.rvc.app.PthImportProgress
 import java.io.File
 import java.nio.file.Files
 
@@ -40,7 +41,7 @@ object PthConvert {
         ctx: Context,
         uri: Uri,
         displayName: String,
-        progress: (String) -> Unit,
+        progress: (String, Int) -> Unit,
         onFail: (String) -> Unit,
     ): PthImportResult? {
         val appCtx = ctx.applicationContext
@@ -68,7 +69,7 @@ object PthConvert {
         uri: Uri,
         displayName: String,
         work: File,
-        progress: (String) -> Unit,
+        progress: (String, Int) -> Unit,
         onFail: (String) -> Unit,
         onStaged: (File) -> Unit,
     ): PthImportResult? {
@@ -76,7 +77,7 @@ object PthConvert {
             onFail(reason)
             throw ImportFailed()
         }
-        progress("正在读取 .pth…")
+        progress("正在读取 .pth…", 5)
         val inPth = File(work, "in.pth")
         ctx.contentResolver.openInputStream(uri)?.use { input ->
             inPth.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
@@ -89,7 +90,7 @@ object PthConvert {
             checkAdmissible(info)?.let { fail(it) }
             val base = "${info.version}_${info.sr / 1000}k"
             val emb = if (info.version == "v2") 768 else 256
-            progress("正在准备转换模板…")
+            progress("正在准备转换模板…", 10)
             val kit = PthTemplateKit.extractNeeded(ctx, base, File(work, "kit"))
                 ?: fail("模板缺失：$base（请确认 assets/pthkit.zip 完整）")
             PthImport.estimatePeak(inPth, kit.plan("std").readText())?.let { estimate ->
@@ -109,26 +110,30 @@ object PthConvert {
             val env = OrtEnvironment.getEnvironment()
             val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
             val outputs = LinkedHashMap<String, File>()
-            for ((tier, suffix) in listOf("std" to PthInstall.suffixes[0], "b50" to PthInstall.suffixes[1])) {
+            for ((tierIndex, tierAndSuffix) in listOf("std" to PthInstall.suffixes[0], "b50" to PthInstall.suffixes[1]).withIndex()) {
+                val (tier, suffix) = tierAndSuffix
                 val tierName = if (tier == "std") "标准档" else "省电档"
-                progress("正在转换${tierName}…")
+                val buildLabel = if (tier == "std") "正在生成双档音色 (1/2 标准档)" else "正在生成双档音色 (2/2 省电档)"
+                progress("$buildLabel：准备中", if (tierIndex == 0) 12 else 58)
                 val plan = PthImport.parsePlan(kit.plan(tier).readText())
                 val tmp = File(work, "tmp_f32.onnx")
                 val out = File(staged, vid + suffix)
                 PthImport.build(
                     env, plan, { sink -> PthImport.weightsToSink(pth, plan, sink) },
                     kit.tplF32(tier), kit.tplQdq(tier), cal, emb, tmp, out, threads,
-                ) { stage, _ ->
-                    progress("正在转换${tierName}：$stage")
+                ) { stage, fraction ->
+                    progress("$buildLabel：$stage", PthImportProgress.tierPercent(tierIndex, fraction))
                 }
                 if (!out.isFile || out.length() <= 0) fail("转换产物为空（$tierName），请重试")
-                progress("正在校验${tierName}…")
+                val validationPct = if (tier == "std") 55 else 95
+                progress("$buildLabel：干跑校验", validationPct)
                 ModelCheck.dryRunQdq(env, out, emb)?.let { problem ->
                     fail("转换产物校验失败（$tierName）：$problem")
                 }
                 outputs[tier] = out
                 if (tier == "std") System.gc()
             }
+            progress("正在注册音色…", 97)
             PthImportResult(
                 vid = vid,
                 sr = info.sr,

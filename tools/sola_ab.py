@@ -183,47 +183,15 @@ def _wav_write(path, samples, sr=OUT_SR):
 
 
 def _self_test():
-    # Import the real onnx_role module used as replay oracle (inference not invoked).
-    import importlib.util
-    oracle_path=Path(__file__).resolve().parents[1]/'android/app/src/main/python/onnx_role.py'
-    import sys
-    if str(oracle_path.parent) not in sys.path: sys.path.insert(0,str(oracle_path.parent))
-    spec=importlib.util.spec_from_file_location('onnx_role_sola_oracle',oracle_path)
-    oracle=importlib.util.module_from_spec(spec)
-    try: spec.loader.exec_module(oracle)
-    except Exception as e: raise RuntimeError(f'cannot import onnx_role oracle: {e}') from e
-    assert hasattr(oracle,'_add_block') and hasattr(oracle,'_emit_final')
-    # Minimal direct oracle sanity: identical overlapping blocks passed through
-    # real _add_block/_emit_final remain finite and non-empty.
-    class _OracleRole:
-        def block(self, blk, start16): return np.asarray(blk,dtype=np.float32)
-    oracle._ROLE=_OracleRole(); oracle._OUT=np.zeros(0,np.float32); oracle._WS=np.zeros(0,np.float32)
-    oracle._OUT_BASE=0; oracle._EMIT=0; oracle._POS=0; oracle._END=51200; oracle._BLOCK_FAILS=0
-    oracle._GAMMA=None; oracle._EQ=None; oracle.XF_OUT=4000
-    z=np.sin(2*np.pi*110*np.arange(25600)/OUT_SR).astype(np.float32)
-    oracle._add_block(z,0); oracle._POS=21600; oracle._add_block(z,21600)
-    oracle_output=oracle._emit_final(force=True)
-    assert len(oracle_output)>0 and np.isfinite(np.frombuffer(oracle_output,dtype=np.float32)).all()
-    # E1 sanity oracle: with identical candidate alignment (delta=0), native
-    # fixed OLA and the SOLA-wrapped _add_block path must be bit-identical.
-    rng_oracle=np.random.default_rng(110)
-    b0=rng_oracle.normal(0,.1,25600).astype(np.float32)
-    b1=rng_oracle.normal(0,.1,25600).astype(np.float32); b1[:4000]=b0[21600:25600]
-    ola_fixed_raw,_,_=_run_native_ola(oracle,[b0,b1],21600,17280,4000,0,False,native_fade=4000)
-    ola_sola_raw,join_records,_=_run_native_ola(oracle,[b0,b1],21600,17280,4000,0,True,window_kind='onnx_cos')
-    # _run_native_ola already applies the complete production post chain + flush.
-    # Compare those final arrays directly; a second processor pass is not valid.
-    ola_fixed=ola_fixed_raw; ola_sola=ola_sola_raw
-    assert len(ola_fixed)==len(ola_sola)
-    diff=float(np.max(np.abs(ola_fixed-ola_sola))) if len(ola_fixed) else float('inf')
-    corr_oracle=float(np.corrcoef(ola_fixed,ola_sola)[0,1]) if len(ola_fixed)>1 else 0.0
-    assert diff<=1e-6 and corr_oracle>=.999999 and join_records[1]['sola_offset']==0, (diff,corr_oracle,join_records)
+    # Self-test the standalone offline SOLA implementation only. The production
+    # Python onnx_role oracle was intentionally removed from the Android app in M3.
     f, s = 3400, 480
     t = np.arange(f + s) / OUT_SR
     x = (0.2 * np.sin(2*np.pi*110*t)).astype(np.float32)
     d, c, kind = sola_search(x[:f], x, f, s)
     assert d == 0 and c >= .999999 and kind == 'sola'
     assert len(crossfade(x[:f], x, f)) == f
+
     rng=np.random.default_rng(3)
     source=(np.sin(2*np.pi*120*np.arange(f+s)/OUT_SR)+.3*rng.normal(size=f+s)).astype(np.float32)
     offset=37
@@ -231,7 +199,19 @@ def _self_test():
     head[offset:offset+f]=source[:f]
     d,c,k=sola_search(source,head,f,s)
     assert d == offset and c > .99, (d,c,k)
-    print(f'SOLA self-test PASS: sine oracle delta=0; planted offset=37; native_OLA max_abs_diff={diff:.2g}, corr={corr_oracle:.9f}')
+
+    # Integration smoke test for the standalone equal-hop joiner: fixed output
+    # cadence, finite PCM, and silence handling without importing app inference.
+    hop=21600
+    joiner=SolaJoiner(hop_out=hop,fade_len=f,search_len=s,window_kind='onnx_cos')
+    block=np.sin(2*np.pi*110*np.arange(hop+f+s,dtype=np.float64)/OUT_SR).astype(np.float32)
+    first,kind0=joiner.push(block)
+    second,kind1=joiner.push(block)
+    assert len(first)==hop and len(second)==hop and np.isfinite(first).all() and np.isfinite(second).all()
+    quiet=SolaJoiner(hop_out=hop,fade_len=f,search_len=s,window_kind='onnx_cos')
+    silent,silent_kind=quiet.push(np.zeros(hop+f,np.float32))
+    assert silent_kind=='silence' and np.count_nonzero(silent)==0
+    print(f'SOLA self-test PASS: sine delta=0; planted offset={offset}; joiner fixed-hop outputs finite; silence is zero')
 
 
 def _load_onnx_role():

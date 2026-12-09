@@ -1,4 +1,7 @@
 package com.rvc.app
+import com.rvc.app.nativeengine.NativeBaseModels
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
@@ -94,18 +99,41 @@ fun GlassSettingsScreen(
     val themeMode by vm.glassThemeMode.collectAsStateWithLifecycle()
     val skin by vm.glassSkin.collectAsStateWithLifecycle()
     val motionOff by vm.glassReduceMotion.collectAsStateWithLifecycle()
-    val f0Backend by vm.f0Backend.collectAsStateWithLifecycle()
-    val f0BackendReason by vm.f0BackendReason.collectAsStateWithLifecycle()
     val audioErr by vm.audioErrCount.collectAsStateWithLifecycle()
     val audioErrLast by vm.audioErrLast.collectAsStateWithLifecycle()
-    val experimentalAdaptiveGate by vm.experimentalAdaptiveGate.collectAsStateWithLifecycle()
-    val useTripleThreading by vm.useTripleThreading.collectAsStateWithLifecycle()
-    val blockSecHalf by vm.blockSecSetting.collectAsStateWithLifecycle()
-    val experimentalIndex by vm.experimentalIndex.collectAsStateWithLifecycle()
+    val nativeTier by vm.nativeTierSetting.collectAsStateWithLifecycle()
+    val nativeF0Backend by vm.f0BackendSetting.collectAsStateWithLifecycle()
+    val spliceMode by vm.spliceModeSetting.collectAsStateWithLifecycle()
+    val nativePerf by vm.nativePerf.collectAsStateWithLifecycle()
+    val qnnStatus by vm.qnnStatus.collectAsStateWithLifecycle()
+    val qnnProgress by vm.qnnProgress.collectAsStateWithLifecycle()
+    val qnnBusy by vm.qnnBusy.collectAsStateWithLifecycle()
+    val qnnEnabled by vm.qnnEnabledSetting.collectAsStateWithLifecycle()
+    val qnnConsent by vm.qnnConsentAccepted.collectAsStateWithLifecycle()
+    val baseModelStatus by vm.baseModelStatus.collectAsStateWithLifecycle()
+    val downloading by vm.downloading.collectAsStateWithLifecycle()
+    val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
+    val downloadState by vm.downloadState.collectAsStateWithLifecycle()
+    val importResult by vm.importResult.collectAsStateWithLifecycle()
+    var importingBaseModelKind by remember { mutableStateOf(NativeBaseModels.Kind.HUBERT) }
+    val baseModelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importBaseModel(uri, importingBaseModelKind)
+    }
+    var showQnnLicense by remember { mutableStateOf(false) }
+    var advancedEngineOpen by remember { mutableStateOf(false) }
+    var taps by remember { mutableIntStateOf(0) }
     // 【A3】无 journal 的孤立共享件备份：为空时整块不渲染，正常用户 0 视觉噪音。
     val retainedSummary by vm.retainedSharedSummary.collectAsStateWithLifecycle()
     var confirmPurge by remember { mutableStateOf(false) }
-    var taps by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { vm.refreshBaseModelStatus() }
+    LaunchedEffect(halActive) {
+        vm.refreshQnnStatus()
+        vm.refreshNativePerf()
+        while (halActive) {
+            kotlinx.coroutines.delay(1000)
+            vm.refreshNativePerf()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -141,7 +169,11 @@ fun GlassSettingsScreen(
         SectionLabel2("端到端延迟")
 
         // ===== 延迟分解卡（3 轨重叠时间轴） =====
-        val blkSec = try { blockSecHalf.toDouble() } catch (_: Throwable) { 0.64 }
+        val blkSec = when (nativeTier) {
+            "power_save" -> 0.50
+            "advanced" -> 0.25
+            else -> 0.30
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -207,7 +239,141 @@ fun GlassSettingsScreen(
         }
         } }
 
-        // ===== 界面材质 =====
+        // ===== M3 native engine settings =====
+        GlassEntrance(2) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel2("原生引擎 · 48kHz")
+                Column(
+                modifier = Modifier.fillMaxWidth().glassMaterialCard().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("处理档位", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    M3EngineChoice("standard", "标准", "300ms", nativeTier, vm::setNativeTier, Modifier.weight(1f))
+                    M3EngineChoice("power_save", "省电", "500ms", nativeTier, vm::setNativeTier, Modifier.weight(1f))
+                    M3EngineChoice("advanced", "高级", "250ms", nativeTier, vm::setNativeTier, Modifier.weight(1f))
+                }
+                NativeBaseModelRow(
+                    kind = NativeBaseModels.Kind.HUBERT,
+                    ready = baseModelStatus.hubertReady,
+                    downloading = downloading,
+                    onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.HUBERT) },
+                    onImport = { importingBaseModelKind = NativeBaseModels.Kind.HUBERT; baseModelPicker.launch(arrayOf("*/*")) },
+                )
+                NativeBaseModelRow(
+                    kind = NativeBaseModels.Kind.RMVPE,
+                    ready = baseModelStatus.rmvpeReady,
+                    downloading = downloading,
+                    onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.RMVPE) },
+                    onImport = { importingBaseModelKind = NativeBaseModels.Kind.RMVPE; baseModelPicker.launch(arrayOf("*/*")) },
+                )
+                if (downloading) {
+                    LinearProgressIndicator(progress = downloadProgress / 100f, modifier = Modifier.fillMaxWidth())
+                    Text(downloadState ?: "正在处理…", fontSize = 11.sp, color = GlassPalette.Ink3)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(GlassPalette.PillShape).clickable { advancedEngineOpen = !advancedEngineOpen }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (advancedEngineOpen) "⌄ 高级引擎与加速" else "› 高级引擎与加速", fontSize = 13.sp, color = GlassPalette.Primary, fontWeight = FontWeight(600))
+                    Spacer(Modifier.weight(1f))
+                    Text("F0 · 拼接 · FCPE · QNN", fontSize = 10.5.sp, color = GlassPalette.Ink3)
+                }
+                AnimatedVisibility(visible = advancedEngineOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("F0 算法", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    M3EngineChoice("rmvpe", "RMVPE", "默认", nativeF0Backend, vm::setF0Backend, Modifier.weight(1f))
+                    M3EngineChoice("fcpe", "FCPE", "可选", nativeF0Backend, vm::setF0Backend, Modifier.weight(1f))
+                }
+                Text("拼接模式", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    M3EngineChoice("FIXED_FADE", "固定淡化", "默认 · 50ms", spliceMode, vm::setSpliceMode, Modifier.weight(1f))
+                    M3EngineChoice("SOLA", "SOLA2", "可选", spliceMode, vm::setSpliceMode, Modifier.weight(1f))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("原生引擎状态", fontSize = 13.sp, color = GlassPalette.Ink2)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        nativePerf ?: if (halActive) "正在读取性能统计…" else "未运行",
+                        fontSize = 11.sp, fontFamily = FontFamily.Monospace,
+                        color = if (nativePerf != null) GlassPalette.Ok else GlassPalette.Ink3,
+                    )
+                }
+                    NativeBaseModelRow(
+                        kind = NativeBaseModels.Kind.FCPE,
+                        ready = baseModelStatus.fcpeReady,
+                        downloading = downloading,
+                        onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.FCPE) },
+                        onImport = { importingBaseModelKind = NativeBaseModels.Kind.FCPE; baseModelPicker.launch(arrayOf("*/*")) },
+                    )
+                    if (!downloading && !importResult.isNullOrBlank()) {
+                        Text(importResult!!, fontSize = 11.sp, color = GlassPalette.Ink3)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
+                    Text("QNN NPU 组件", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
+                    Text(qnnStatus, fontSize = 11.5.sp, color = GlassPalette.Ink3)
+                    if (qnnBusy) {
+                    LinearProgressIndicator(
+                        progress = qnnProgress / 100f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("$qnnProgress%", fontSize = 11.sp, color = GlassPalette.Ink3)
+                }
+                SettingsSwitchRow(
+                    title = "启用 QNN 后端",
+                    subtitle = if (qnnEnabled) "启动时使用 NPU；不可用时引擎回退 ORT" else "默认关闭 · 需要先同意许可并下载组件",
+                    checked = qnnEnabled,
+                    onCheckedChange = { vm.setQnnEnabled(it) },
+                    last = true,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        text = if (qnnBusy) "下载中…" else if (qnnConsent) "下载 / 更新 QNN 组件" else "阅读许可并下载",
+                        onClick = { if (!qnnBusy) { if (qnnConsent) vm.acceptQnnLicenseAndDownload() else showQnnLicense = true } },
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = "删除组件",
+                        onClick = { if (!qnnBusy) vm.deleteQnnComponents() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Text("QNN 仅在用户同意后从官方源按需下载；APK 不内置高通专有库。除 V75 外尚未真机验证。", fontSize = 10.5.sp, color = GlassPalette.Ink3)
+                    }
+                }
+            }
+        }
+        }
+
+        if (showQnnLicense) {
+            val context = androidx.compose.ui.platform.LocalContext.current
+            OverlayDialog(
+                show = true,
+                title = "高通 AI Stack 许可",
+                summary = "下载前请阅读高通许可。只有点“同意并下载”后，才会记录同意并开始从官方 Maven 源下载已校验的 QNN 组件。",
+                onDismissRequest = { showQnnLicense = false },
+            ) {
+                Text(
+                    "打开高通许可 PDF",
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        runCatching {
+                            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(com.rvc.app.nativeengine.QnnPack.LICENSE_URL)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    }.padding(vertical = 8.dp),
+                    fontSize = 13.sp,
+                    color = GlassPalette.Primary,
+                )
+                TextButton(text = "不同意", onClick = { showQnnLicense = false }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    text = "同意并下载",
+                    onClick = { showQnnLicense = false; vm.acceptQnnLicenseAndDownload() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
         GlassEntrance(2) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel2("界面材质")
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -347,17 +513,9 @@ fun GlassSettingsScreen(
 
             // ===== 5. 高级引擎调优（可折叠抽屉：默认收起保持清爽，展开零截断） =====
             var advancedOpen by remember { mutableStateOf(false) }
-            val expActiveCount = if (BuildConfig.DEBUG) {
-                (if (experimentalAdaptiveGate) 1 else 0) +
-                    (if (experimentalIndex) 1 else 0) +
-                    (if (blockSecHalf == "0.32") 1 else 0)
-            } else 0
-            val activeF0Label = if (f0Backend.equals("HTP", ignoreCase = true)) "HTP" else "CPU"
-            val summaryText = if (BuildConfig.DEBUG) {
-                "F0 $activeF0Label · ${blockSecHalf}s · B${vm.streamBSetting}/F${vm.streamFutureSetting}"
-            } else {
-                "F0 $activeF0Label"
-            }
+            val expActiveCount = 0
+            val activeF0Label = nativeF0Backend.uppercase()
+            val summaryText = "F0 $activeF0Label · $nativeTier"
             val chevronRot by animateFloatAsState(
                 targetValue = if (advancedOpen) 180f else 0f,
                 animationSpec = GlassMotion.snappy(motionOff),
@@ -438,118 +596,12 @@ fun GlassSettingsScreen(
                     ) {
                         Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
 
-                        // F0 后端（两行清爽展示，告别右侧省略号）
-                        val f0Sub = when {
-                            f0Backend == null -> "默认 CPU 安全模式 · 点右侧尝试 HTP"
-                            f0Backend.equals("CPU", true) -> "当前 CPU · ${f0BackendReason ?: "HTP 对拍未通过"}"
-                            else -> "已启用高通 HTP 硬件加速"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { vm.setF0Backend("htp") }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("F0 计算后端", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(500))
-                                Text(f0Sub, fontSize = 11.5.sp, color = GlassPalette.Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = activeF0Label,
-                                fontSize = 11.5.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight(700),
-                                color = if (activeF0Label == "HTP") GlassPalette.Ok else GlassPalette.Ink2,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(if (GlassPalette.skin == "eng") 7.dp else 999.dp))
-                                    .background(if (activeF0Label == "HTP") GlassPalette.okSoft() else GlassPalette.wellBackground())
-                                    .border(
-                                        .8.dp,
-                                        if (activeF0Label == "HTP") GlassPalette.okRim() else GlassPalette.wellBorder(),
-                                        RoundedCornerShape(if (GlassPalette.skin == "eng") 7.dp else 999.dp),
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-
-                        if (BuildConfig.DEBUG) {
-                            Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
-                            SettingsSwitchRow(
-                                title = "自适应门限（实验）",
-                                subtitle = "相对底噪动态门限，下次启动生效",
-                                checked = experimentalAdaptiveGate,
-                                onCheckedChange = { vm.setExperimentalAdaptiveGate(it) },
-                            )
-                            SettingsSwitchRow(
-                                title = "独立索引分片（实验）",
-                                subtitle = "4 万帧独立分片检索，默认关闭",
-                                checked = experimentalIndex,
-                                onCheckedChange = { vm.setExperimentalIndex(it) },
-                            )
-                            // 【v0.6.0 阶段 2】三线程 + 双 SPSC RingBuffer 管线（默认关）
-                            SettingsSwitchRow(
-                                title = "三线程音频管线（实验，默认关）",
-                                subtitle = "采集/推理/播放分线程 + SPSC 环形缓冲，下次启动生效",
-                                checked = useTripleThreading,
-                                onCheckedChange = { vm.setUseTripleThreading(it) },
-                            )
-                            // 【OPT-A】块长切换：0.64=原版全块 / 0.32=半块流式
-                            SettingsSwitchRow(
-                                title = "半块流式（0.32s）",
-                                subtitle = "关 = 0.64s 原版 · 开 = 低延迟半块",
-                                checked = blockSecHalf == "0.32",
-                                onCheckedChange = { vm.setBlockSec(if (it) "0.32" else "0.64") },
-                                last = true,
-                            )
-
-                            Spacer(Modifier.height(6.dp))
-                            // 【OPT-B】流引擎参数：对称双列卡片（彻底告别长文本截断）
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                StreamParamTile(
-                                    label = "流式块长 B",
-                                    value = "${vm.streamBSetting} 帧",
-                                    hint = "循环 37·30·25·20",
-                                    onClick = { vm.setStreamB(vm.streamBSetting - if (vm.streamBSetting <= 20) -17 else 5) },
-                                )
-                                StreamParamTile(
-                                    label = "流式前瞻 FUTURE",
-                                    value = "${vm.streamFutureSetting} 帧",
-                                    hint = "循环 12·8·6·4",
-                                    onClick = { vm.setStreamFuture(vm.streamFutureSetting - if (vm.streamFutureSetting <= 4) -8 else 2) },
-                                )
-                            }
-
-                            Spacer(Modifier.height(8.dp))
-                            val btnShape = RoundedCornerShape(GlassPalette.wellRadius().dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(btnShape)
-                                    .glassWell(btnShape)
-                                    .clickable { vm.measureStreamLatency() }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "测量流引擎延迟",
-                                    fontSize = 13.5.sp,
-                                    color = GlassPalette.Ink,
-                                    fontWeight = FontWeight(600),
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    text = if (halActive) "点此测 T_proc" else "需引擎运行中",
-                                    fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (halActive) GlassPalette.Primary else GlassPalette.Ink3,
-                                )
-                            }
-                        }
+                        Text(
+                            text = "M3 使用原生 48 kHz 流式管线；三线程/SPSC 为生产默认。旧 Python 门限与独立分片实验已退役。",
+                            fontSize = 12.sp,
+                            color = GlassPalette.Ink3,
+                            modifier = Modifier.padding(top = 10.dp),
+                        )
                     }
                 }
             }
@@ -595,6 +647,61 @@ fun GlassSettingsScreen(
                 )
             }
         } }
+    }
+}
+
+@Composable
+private fun NativeBaseModelRow(
+    kind: NativeBaseModels.Kind,
+    ready: Boolean,
+    downloading: Boolean,
+    onDownload: () -> Unit,
+    onImport: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(GlassPalette.wellBackground()).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text(kind.title, fontSize = 12.sp, fontWeight = FontWeight(600), color = GlassPalette.Ink, modifier = Modifier.weight(1f))
+        Text(
+            if (ready) "已就绪" else "待获取",
+            fontSize = 10.5.sp,
+            color = if (ready) GlassPalette.Ok else GlassPalette.Warn,
+            modifier = Modifier.clip(GlassPalette.PillShape).background(if (ready) GlassPalette.okSoft() else GlassPalette.warnSoft()).padding(horizontal = 7.dp, vertical = 3.dp),
+        )
+        if (ready) {
+            TextButton(text = "重导", onClick = onImport)
+        } else {
+            TextButton(text = if (downloading) "处理中" else "下载", onClick = onDownload)
+            TextButton(text = "导入", onClick = onImport)
+        }
+    }
+}
+
+@Composable
+private fun M3EngineChoice(
+    value: String,
+    title: String,
+    detail: String,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val active = value == selected
+    val shape = RoundedCornerShape(GlassPalette.wellRadius().dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (active) GlassPalette.primarySoft() else GlassPalette.wellBackground())
+            .border(1.dp, if (active) GlassPalette.primaryRim() else GlassPalette.wellBorder(), shape)
+            .clickable { onSelect(value) }
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(title, fontSize = 12.sp, color = if (active) GlassPalette.Primary else GlassPalette.Ink, fontWeight = FontWeight(600))
+        Text(detail, fontSize = 10.sp, color = GlassPalette.Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

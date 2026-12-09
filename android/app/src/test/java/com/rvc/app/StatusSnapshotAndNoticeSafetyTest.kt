@@ -334,11 +334,12 @@ class StatusSnapshotAndNoticeSafetyTest {
         assertTrue("破坏性 stop/release 必须在 runTeardownIfCurrent 块里", stopBody.contains("VirtualMicEngine.release(appCtx)") && stopBody.contains("stop(appCtx)"))
 
         val vmStart = vm.indexOf("fun setHalActive(")
-        val onnxBranch = vm.indexOf("if (AppAudioPreview.useOnnxRole)", vmStart)
-        val serviceStart = vm.indexOf("RvcAudioService.start(getApplication())", onnxBranch)
-        val firstAdvance = vm.indexOf("StatusSnapshot.advanceGeneration()", onnxBranch)
-        assertTrue("ONNX 模式世代推进必须发生在 service.start 前", firstAdvance >= 0 && serviceStart > firstAdvance)
-        assertTrue("角色包模式启动前也必须推进世代", Regex("withContext\\(Dispatchers\\.IO\\) \\{ StatusSnapshot\\.advanceGeneration\\(\\) \\}").findAll(vm).count() >= 2)
+        val nativeRoleGuard = vm.indexOf("if (!RoleManager.isStreamQdqRole", vmStart)
+        val firstAdvance = vm.indexOf("StatusSnapshot.advanceGeneration()", nativeRoleGuard)
+        val serviceStart = vm.indexOf("RvcAudioService.start(getApplication())", firstAdvance)
+        assertTrue("原生角色必须校验后才推进世代", nativeRoleGuard >= 0 && firstAdvance > nativeRoleGuard)
+        assertTrue("原生启动前必须推进世代号并早于 service.start", serviceStart > firstAdvance)
+        assertTrue("统一原生角色启动入口必须推进世代号", Regex("StatusSnapshot\\.advanceGeneration\\(\\)").findAll(vm).count() >= 1)
     }
 
     // ------------------------------------------ 【第 8 轮返工】停机世代防覆写
@@ -430,14 +431,14 @@ class StatusSnapshotAndNoticeSafetyTest {
 
         val vm = source("RvcViewModel.kt")
         assertTrue("ViewModel 停机出口必须走 writeStoppedIf", vm.contains("StatusSnapshot.writeStoppedIf("))
-        assertTrue("启动入口必须推进世代号（两处 start）",
-            Regex("StatusSnapshot\\.advanceGeneration\\(\\)").findAll(vm).count() >= 2)
+        assertTrue("M3 统一原生 start 入口必须推进世代号", Regex("StatusSnapshot\\.advanceGeneration\\(\\)").findAll(vm).count() >= 1)
         assertFalse("不得再有无条件 writeStopped(core", vm.contains("StatusSnapshot.writeStopped(core.filesDir"))
         assertTrue("ViewModel 停机必须把全部 teardown 置于 runTeardownIfCurrent", vm.contains("StatusSnapshot.runTeardownIfCurrent(stopGen)"))
-        val onnxStart = vm.indexOf("if (AppAudioPreview.useOnnxRole)")
-        val advanceIdx = vm.indexOf("StatusSnapshot.advanceGeneration()", onnxStart)
-        val serviceStartIdx = vm.indexOf("RvcAudioService.start(getApplication())", onnxStart)
-        assertTrue("ONNX advanceGeneration 必须早于 RvcAudioService.start", advanceIdx >= 0 && serviceStartIdx > advanceIdx)
+        val nativeStart = vm.indexOf("fun setHalActive(")
+        val roleGuard = vm.indexOf("if (!RoleManager.isStreamQdqRole", nativeStart)
+        val advanceIdx = vm.indexOf("StatusSnapshot.advanceGeneration()", roleGuard)
+        val serviceStartIdx = vm.indexOf("RvcAudioService.start(getApplication())", advanceIdx)
+        assertTrue("Native advanceGeneration 必须在 stream-qdq 校验后且早于 service.start", roleGuard >= 0 && advanceIdx > roleGuard && serviceStartIdx > advanceIdx)
         assertTrue("Service 停机副作用必须在 runTeardownIfCurrent 后", service.contains("StatusSnapshot.runTeardownIfCurrent(stopGen)"))
     }
 

@@ -1,0 +1,85 @@
+package com.rvc.app.nativeengine
+
+/*
+ * Copyright (C) 2026 WhaleVC Contributors.
+ * 本文件为 WhaleVC M3 新写（档位思想源自 MicMask LiveRvc.kt:82-100 的 LEN/CUT/BLOCK 与
+ * RvcTuning.kt:12-24 的 RvcProfile blockMs ∈ {250,300,500}；其余字段为 WhaleVC 侧配置）。
+ * 本项目以 GNU General Public License v3.0 发布；本文件同样遵循 GPL-3.0。
+ * 完整许可证见仓库根目录 LICENSE。
+ */
+
+import android.content.Context
+import java.io.File
+
+/** 原生引擎启动失败（配置非法、模型缺失、会话建立失败等）。调用方据此停 AudioRecord 并报状态。 */
+class NativeEngineException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
+/**
+ * 原生流式 RVC 引擎配置（启动后不可变；换档位 / 换后端须停引擎重建——运行中换档是 M3b 项，U-M3-11）。
+ *
+ * 默认值口径：
+ *  - tier = STANDARD（300 ms）；f0Kind = 0（RMVPE）；gateDb = -60 dBFS（MicMask GATE_DB）；
+ *  - indexRate = 0.3（MicMask 实时口径；旧 Python 链路的 0.2 不得混用，见 §0.4 第 7 条）；
+ *  - protect = 0.33（MicMask LiveRvc.kt:484）；phaseLock = true（MicMask 默认开）；
+ *  - featThreads / synThreads = 0 表示自适应（见 NativeRvcEngine.effThreads 的核数查表）；
+ *  - backend = ORT（QNN 默认关闭，仅 V75 验证过，见 §0.2 R3）；
+ *  - splice = FIXED_FADE（默认；48k SOLA2 为可选升级档，待真机听感 A/B）。
+ */
+data class NativeEngineConfig(
+    /** M2 导出的 stream-qdq 角色包目录（filesDir/roles/<vid>/）。 */
+    val roleDir: File,
+    val tier: Tier = Tier.STANDARD,
+    val modelStore: NativeModelStore = NativeModelStore(),
+    /** 音高算法：0 = RMVPE，1 = FCPE（变声中可热切换，见 NativeRvcEngine.swapF0Async）。 */
+    val f0Kind: Int = 0,
+    /** 变调半音数（f0_up_key），在 f0→pitch 转换前作用。 */
+    val pitchShift: Float = 0f,
+    /** 静音门限 dBFS：块响度低于它跳过推理（MicMask GATE_DB = -60；上限 GATE_MAX = -40，见 §1.13）。 */
+    val gateDb: Float = -60f,
+    /** 检索混合比例（RVC index_rate）；0 = 不用。音色带 _stream_index.bin 才生效。 */
+    val indexRate: Float = 0.3f,
+    /** 无声段保护（RVC protect）；0.5 = 关闭。 */
+    val protect: Float = 0.33f,
+    /** 相位锁定：把生成器 l_sin_gen 的初相换成 ph0 输入（MicMask 默认开）。 */
+    val phaseLock: Boolean = true,
+    /** true = 特征与合成串行（等这块合成完才接下一块）；false = 两段并行流水。 */
+    val serial: Boolean = false,
+    /** 特征线程数（0 = 自适应；1..8 = 手动）。 */
+    val featThreads: Int = 0,
+    /** 合成线程数（0 = 自适应；1..8 = 手动）。 */
+    val synThreads: Int = 0,
+    /** 合成后端：ORT（默认）或 QNN（整图上 NPU，需先下载 QnnPack，见 §2）。 */
+    val backend: BackendPreference = BackendPreference.ORT,
+    /** 块间拼接：SOLA（默认）或 FIXED_FADE（MicMask 50 ms 固定余弦淡化）。 */
+    val splice: SpliceMode = SpliceMode.FIXED_FADE,
+    /** 应用 Context（仅 QNN 路径需要：定位 QnnPack 私有目录；ORT 路径可传 null）。 */
+    val qnnContext: Context? = null,
+) {
+    /** 档位（MicMask LiveRvc.kt:82-100 同构；blockMs = block×10，blockSamples = block×480）。 */
+    enum class Tier(val len: Int, val cut: Int, val block: Int) {
+        /** 标准 300 ms：LEN=35，CUT=0，BLOCK=30。 */
+        STANDARD(35, 0, 30),
+        /** 省电 500 ms：LEN=55，CUT=0，BLOCK=50，用 _stream_b50_qdq.onnx。 */
+        POWER_SAVE(55, 0, 50),
+        /** 高级 250 ms：LEN=35，CUT=5，BLOCK=25，用标准模型。 */
+        ADVANCED(35, 5, 25);
+
+        val blockMs: Int get() = block * 10
+        val blockSamples: Int get() = block * (NativeRvcEngine.UPP)
+    }
+
+    /** 合成后端：只有 ORT 整图与 QNN EP 整图两档；NEON 分离声码器是 M3b 项，不留第三档。 */
+    enum class BackendPreference { ORT, QNN }
+
+    /** 块间拼接模式。 */
+    enum class SpliceMode { SOLA, FIXED_FADE }
+
+    init {
+        require(f0Kind in 0..1) { "f0Kind 须为 0（RMVPE）或 1（FCPE）" }
+        require(gateDb in -80f..-40f) { "gateDb 须在 -80..-40 dBFS 内" }
+        require(indexRate in 0f..1f) { "indexRate 须在 0..1 内" }
+        require(protect in 0f..0.5f) { "protect 须在 0..0.5 内（0.5 = 关闭）" }
+        require(featThreads in 0..8 && synThreads in 0..8) { "线程数须为 0（自适应）或 1..8" }
+        require(backend != BackendPreference.QNN || qnnContext != null) { "backend=QNN 时须传 qnnContext" }
+    }
+}

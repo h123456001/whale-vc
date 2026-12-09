@@ -1,5 +1,10 @@
 package com.rvc.app
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
@@ -34,7 +39,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,8 +59,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 
 /**
@@ -77,6 +79,12 @@ fun GlassBusScreen(
     onGoVmic: () -> Unit = {},
     vm: RvcViewModel = viewModel(),
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val activity = ctx as? android.app.Activity
+    val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.setHalActive(true)
+        else vm.postNotice("需要麦克风权限才能启动变声，请前往系统设置开启")
+    }
     val halActive by vm.halActive.collectAsStateWithLifecycle()
     val injectRunning by vm.injectRunning.collectAsStateWithLifecycle()
     val engineStats by vm.engineStats.collectAsStateWithLifecycle()
@@ -321,7 +329,6 @@ fun GlassBusScreen(
                 }
 
                 // ---- 双态高对比启停主按钮（唯一控制入口） ----
-                val scope = rememberCoroutineScope()
                 val goInteraction = remember { MutableInteractionSource() }
                 val goPressed by goInteraction.collectIsPressedAsState()
                 val goScale by animateFloatAsState(
@@ -338,7 +345,15 @@ fun GlassBusScreen(
                         .graphicsLayer { scaleX = goScale; scaleY = goScale }
                         .heroCtaSurface(running = running, fault = injectFault, shape = GlassPalette.PillShape)
                         .clickable(interactionSource = goInteraction, indication = null) {
-                            scope.launch(Dispatchers.Main) { vm.setHalActive(!running) }
+                            if (running) {
+                                vm.setHalActive(false)
+                            } else if (activity != null && ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                vm.setHalActive(true)
+                            } else if (activity != null) {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                vm.postNotice("需要麦克风权限才能启动变声，请前往系统设置开启")
+                            }
                         }
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.Center,

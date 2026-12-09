@@ -23,6 +23,8 @@ object UiAuditController {
     private val scope = CoroutineScope(Dispatchers.Main)
     private var job: Job? = null
 
+    fun isActive(): Boolean = job?.isActive == true
+
     fun start(activity: Activity) {
         if (!BuildConfig.DEBUG) return
         job?.cancel()

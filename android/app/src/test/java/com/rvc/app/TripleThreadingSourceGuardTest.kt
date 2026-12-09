@@ -33,7 +33,7 @@ class TripleThreadingSourceGuardTest {
         assertTrue(policy.contains("maxZeroReads: Int = 20"))
     }
 
-    @Test fun tripleTeardownDefersReleaseAfterJoinTimeoutAndKeepsDefaultOff() {
+    @Test fun tripleTeardownDefersReleaseAfterJoinTimeoutAndProductionDefaultsOn() {
         val src = source()
         assertTrue(src.contains("val captureAlive = sess.captureThread?.isAlive == true"))
         assertTrue(src.contains("val playbackAlive = sess.playbackThread?.isAlive == true"))
@@ -41,6 +41,6 @@ class TripleThreadingSourceGuardTest {
         assertTrue(src.contains("handoffAfterJoinTimedOut(true, playbackClose)"))
         assertTrue(src.contains("captureClose.workerFinished()"))
         assertTrue(src.contains("playbackClose.workerFinished()"))
-        assertTrue(Regex("@Volatile\\s+var useTripleThreading: Boolean = false").containsMatchIn(src))
+        assertTrue(Regex("@Volatile\\s+var useTripleThreading: Boolean = true").containsMatchIn(src))
     }
 }

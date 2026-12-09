@@ -29,6 +29,33 @@ class MiniZipTest {
         val data = ByteArray(173_111) { (it * 17).toByte() }; val f = zip(ZipEntry.DEFLATED, data = data)
         try { MiniZip(f).use { z -> assertArrayEquals(data, z.openStream("sample").use { it.readBytes() }); assertArrayEquals(data, z.read("sample")) } } finally { f.delete() }
     }
+    @Test fun forgedDeflateExpansionIsStoppedAtActualOutputLimit() {
+        val expanded = ByteArray(256 * 1024)
+        val f = zip(ZipEntry.DEFLATED, name = "archive/data.pkl", data = expanded)
+        try {
+            val b = f.readBytes(); val cd = find(b, 0x02014b50)
+            ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).putInt(cd + 24, 16); f.writeBytes(b)
+            MiniZip(f).use { z ->
+                val bounded = assertThrows(IllegalArgumentException::class.java) { z.readBounded("archive/data.pkl", 64) }
+                assertTrue(bounded.message!!.contains("超过"))
+                val streamed = assertThrows(IllegalArgumentException::class.java) { z.openStream("archive/data.pkl").use { it.readBytes() } }
+                assertTrue(streamed.message!!.contains("超过"))
+            }
+        } finally { f.delete() }
+    }
+
+    @Test fun declaredDeflateSizeLargerThanActualIsRejectedAtEof() {
+        val f = zip(ZipEntry.DEFLATED, data = ByteArray(10) { it.toByte() })
+        try {
+            val b = f.readBytes(); val cd = find(b, 0x02014b50)
+            ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).putInt(cd + 24, 1000); f.writeBytes(b)
+            MiniZip(f).use { z ->
+                val error = assertThrows(IllegalArgumentException::class.java) { z.readBounded("sample", 2048) }
+                assertTrue(error.message!!.contains("实际解压大小与声明不符"))
+            }
+        } finally { f.delete() }
+    }
+
     @Test fun unsupportedMethodNineFailsBeforeReadingPayload() {
         val f = zip(ZipEntry.DEFLATED); try {
             val b = f.readBytes(); val local = find(b, 0x04034b50); val cd = find(b, 0x02014b50)
