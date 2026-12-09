@@ -259,6 +259,8 @@ class NativeRvcEngine(
     @Volatile var lastFeatMs = 0L; private set
     @Volatile var lastSynMs = 0L; private set
     @Volatile var lastLagMs = 0L; private set
+    @Volatile var lagP50Ms = 0L; private set
+    private val lagMedianScratch = LongArray(30)
     @Volatile var dropped = 0L; private set
     @Volatile var gated = 0L; private set
     @Volatile var backendInUse: String = "ORT"; private set
@@ -333,6 +335,14 @@ class NativeRvcEngine(
     private fun record(feat: Long, syn: Long, lag: Long, blockMs: Int, work: Long) {
         wWork.addLast(work); wFeat.addLast(feat); wSyn.addLast(syn); wLag.addLast(lag)
         while (wLag.size > 30) { wWork.removeFirst(); wFeat.removeFirst(); wSyn.removeFirst(); wLag.removeFirst() }
+        var medianCount = 0
+        for (v in wLag) lagMedianScratch[medianCount++] = v
+        for (i in 1 until medianCount) {
+            val key = lagMedianScratch[i]; var j = i - 1
+            while (j >= 0 && lagMedianScratch[j] > key) { lagMedianScratch[j + 1] = lagMedianScratch[j]; j-- }
+            lagMedianScratch[j + 1] = key
+        }
+        if (medianCount > 0) lagP50Ms = lagMedianScratch[medianCount / 2]
         nBlocks++; if (work > blockMs) nOver++
         stFeat.add(feat); stSyn.add(syn); stLag.add(lag)
         if (stLag.size >= 20) {

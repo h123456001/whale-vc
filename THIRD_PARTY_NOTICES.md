@@ -21,7 +21,12 @@
 | models/df3r_T18_emb.onnx | Rikorose/DeepFilterNet | MIT | Copyright (c) 2021 Hendrik Schröter |
 | periphery/* | RVC-Project/Retrieval-based-Voice-Conversion-WebUI | MIT | Copyright (c) 2023 liujing04, 源文雨, Ftps |
 
-## 不随本仓库分发的组件
+## v0.8.0 PR #72 audio/media additions
+
+- **Silero VAD 6.3** — https://github.com/snakers4/silero-vad, MIT License. The optional `silero_vad_16k_op15.onnx` is user-requested download/import only; SHA-256 is verified before installation. It is not bundled in the APK. No attribution to upstream is implied for WhaleVC's independent adapter code.
+- **Android MediaSession / MediaCodec / MediaExtractor** — Android platform APIs, Apache-2.0/AOSP; used for optional system-player controls and local audio decoding. No third-party music login or account API is used.
+- **WhaleVC soundboard, vinyl streaming, residual alignment, VAD adapter, voice calibration and Echidna preset code** — original WhaleVC GPL-3.0 code; no FFmpeg or additional native dependency is introduced by these modules.
+
 
 以下组件**不包含在本仓库/APK/catalog 中**,仅供用户本地自行处理时知悉:
 

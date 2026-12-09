@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -134,8 +135,25 @@ fun GlassRackScreen(
             }
         }
 
-        // ===== 总开关卡 =====
         GlassEntrance(1) {
+            Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                Text("广播级机架预设",fontSize=12.sp,color=GlassPalette.Ink2,modifier=Modifier.padding(start=6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                    EchidnaRackPresets.all.forEach { preset ->
+                        TextButton(text=preset.title,onClick={
+                            val p=EchidnaRackPresets.safeParams(preset)
+                            vm.setRackEnabled(preset.id!=EchidnaRackPresets.Id.BYPASS)
+                            vm.setHighpassOn(p.highpassOn);vm.setHighpassHz(p.highpassHz)
+                            vm.setGateOn(p.gateOn);vm.setGateThresholdDb(p.gateThresholdDb)
+                            vm.setEqOn(p.eqOn);p.eqGains.forEachIndexed{ i,g->vm.setEqGain(i,g) }
+                            vm.setCompOn(p.compOn);vm.setCompThresholdDb(p.compThresholdDb);vm.setCompRatio(p.compRatio);vm.setCompMakeupDb(p.compMakeupDb)
+                        })
+                    }
+                }
+            }
+        }
+        // ===== 总开关卡 =====
+        GlassEntrance(2) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -342,6 +360,11 @@ fun GlassRackScreen(
                     )
                 }
             }
+        }
+        GlassEntrance(5) { Column(Modifier.fillMaxWidth().glassMaterialCard()) { AudioExperiencePanel(onApplyCalibration=vm::applyVoiceCalibration,canCalibrate=!halActive) } }
+        // ===== PR72 audio tools =====
+        GlassEntrance(5) {
+            Column(Modifier.fillMaxWidth().glassMaterialCard()) { AudioExperiencePanel() }
         }
     }
 }
