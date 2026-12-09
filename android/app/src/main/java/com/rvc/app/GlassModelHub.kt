@@ -398,7 +398,7 @@ internal fun ModelHubGrid(
                         item = item,
                         active = item.localRole?.modelId == currentRoleId && currentRoleId != null,
                         avatarRevision = avatarRevision,
-                        downloading = item.onlineEntry?.first?.id == downloadingRoleId,
+                        downloading = downloadingRoleId != null && item.onlineEntry?.first?.id == downloadingRoleId,
                         onPrimaryAction = {
                             if (item.localRole != null) {
                                 if (item.incompleteReason == null) onUseLocal(item.localRole)

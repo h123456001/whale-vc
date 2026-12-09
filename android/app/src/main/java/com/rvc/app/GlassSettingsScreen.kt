@@ -241,8 +241,9 @@ fun GlassSettingsScreen(
 
         // ===== M3 native engine settings =====
         GlassEntrance(2) {
-            SectionLabel2("原生引擎 · 48kHz")
-            Column(
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel2("原生引擎 · 48kHz")
+                Column(
                 modifier = Modifier.fillMaxWidth().glassMaterialCard().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -342,6 +343,7 @@ fun GlassSettingsScreen(
                     }
                 }
             }
+        }
         }
 
         if (showQnnLicense) {
