@@ -56,6 +56,9 @@ class NativeModelStore(
     /** FCPE 音高模型。 */
     fun resolveFcpe(filesDir: File): File? = find(filesDir, "fcpe.onnx", "fcpe_q8.onnx")
 
+    /** Optional GTCRN weights are stored under filesDir/models/ and fetched only on user action. */
+    fun resolveGtcrn(filesDir: File): File? = File(File(filesDir, "models"), GtcrnAssets.FILE_NAME).takeIf { GtcrnAssets.isVerified(it) }
+
     /** Optional Silero VAD 16k opset-15 model. */
     fun resolveSileroVad(filesDir: File): File? = find(filesDir, "silero_vad_16k_op15.onnx", "silero_vad.onnx")
 

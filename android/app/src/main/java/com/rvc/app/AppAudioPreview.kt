@@ -274,6 +274,8 @@ object AppAudioPreview {
 
     /** 原生引擎性能快照；引擎未运行时为 null。 */
     fun nativePerf(): String? = activeNativeEngine?.takeIf { it.running }?.perf()
+    fun nativeLatencyValues(): Pair<Long, Long> = activeNativeEngine?.takeIf { it.running }
+        ?.let { it.inferenceBlockMs to it.lagP50Ms } ?: (0L to 0L)
 
     fun start(
         context: Context,
@@ -869,6 +871,7 @@ object AppAudioPreview {
         val inferBuf = FloatArray(INPUT_BLOCK)
         val pcm16 = ShortArray(INPUT_BLOCK)
         val rawCopy = FloatArray(INPUT_BLOCK)
+        val gtcrnOut = FloatArray(INPUT_BLOCK)
         val rnnOut = FloatArray(INPUT_BLOCK + 480)
         val rackOut = FloatArray(INPUT_BLOCK + 480)
         val playBuf = FloatArray(PLAY_BLOCK)
@@ -926,9 +929,19 @@ object AppAudioPreview {
                     }
                     var block = captureBuf
                     var nproc = n
-                    if (rnn != null) {
+                    if (AudioMixBus.gtcrnEnabled && n > 0) {
                         System.arraycopy(captureBuf, 0, rawCopy, 0, n)
-                        val m = rnn.process(captureBuf, rnnOut)
+                        if (AudioMixBus.processGtcrn(captureBuf, gtcrnOut, n)) {
+                            block = gtcrnOut
+                        } else {
+                            AudioMixBus.disableGtcrn()
+                        }
+                    } else if (rnn != null) {
+                        System.arraycopy(captureBuf, 0, rawCopy, 0, n)
+                    }
+                    if (rnn != null) {
+                        val source = block
+                        val m = rnn.process(source, rnnOut)
                         AudioMixBus.captureRawResidual(rawCopy, n, rnnOut, m)
                         if (m > 0) {
                             block = rnnOut; nproc = m

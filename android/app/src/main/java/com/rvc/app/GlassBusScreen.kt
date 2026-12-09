@@ -91,6 +91,7 @@ fun GlassBusScreen(
     val inputLevel by vm.inputLevel.collectAsStateWithLifecycle()
     val outputLevel by vm.outputLevel.collectAsStateWithLifecycle()
     val inferenceBlockMs by vm.inferenceBlockMs.collectAsStateWithLifecycle()
+    val lagP50Ms by vm.lagP50Ms.collectAsStateWithLifecycle()
     val injectStats by vm.injectStats.collectAsStateWithLifecycle()
     val roles by vm.roles.collectAsStateWithLifecycle()
     val currentRoleId by vm.currentRoleId.collectAsStateWithLifecycle()
@@ -526,6 +527,38 @@ fun GlassBusScreen(
                         onClick = onGoVmic,
                     )
                 }
+            }
+        }
+
+        // ===== 诚实双口径延迟 HUD：实测单块与管线估算分开呈现 =====
+        GlassEntrance(2) {
+            val latency = LatencyHudPolicy.snapshot(
+                running = running,
+                inferenceBlockMs = inferenceBlockMs,
+                lagP50Ms = lagP50Ms,
+                hopMs = 10L,
+                ringBufferMs = (vm.streamBSetting + vm.streamFutureSetting).toLong() * 10L,
+            )
+            val healthColor = when (latency.health) {
+                LatencyHudPolicy.Health.FLOWING -> GlassPalette.Ok
+                LatencyHudPolicy.Health.ELEVATED -> GlassPalette.Warn
+                LatencyHudPolicy.Health.OVERLOAD -> GlassPalette.Danger
+                LatencyHudPolicy.Health.IDLE -> GlassPalette.Ink3
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().glassMaterialCard().padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("实时延迟",fontSize=12.sp,color=GlassPalette.Ink2,fontWeight=FontWeight(600))
+                    Spacer(Modifier.weight(1f))
+                    Text(when(latency.health){LatencyHudPolicy.Health.IDLE->"待机";LatencyHudPolicy.Health.FLOWING->"流畅";LatencyHudPolicy.Health.ELEVATED->"偏高";LatencyHudPolicy.Health.OVERLOAD->"过载"},fontSize=10.sp,color=healthColor,fontWeight=FontWeight(700))
+                }
+                Row(horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Text("单块推理实测 ${latency.measuredMs?.let { "$it ms" } ?: "—"}",fontSize=11.sp,color=healthColor,fontFamily=FontFamily.Monospace)
+                    Text("lag p50 ${latency.p50Ms?.let { "$it ms" } ?: "—"}",fontSize=11.sp,color=GlassPalette.Ink2,fontFamily=FontFamily.Monospace)
+                }
+                Text("管线估算 ${latency.pipelineEstimateMs?.let { "$it ms" } ?: "—"}（非端到端实测）",fontSize=10.sp,color=GlassPalette.Ink3)
             }
         }
 

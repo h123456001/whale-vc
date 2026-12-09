@@ -31,6 +31,7 @@ class StreamQdqRoleTest {
         runtime: String = "stream-qdq",
         modelId: String? = null,
         rvcVersion: Any = 2,
+        includeStd: Boolean = true,
         includeB50: Boolean = true,
         includeIndex: Boolean = false,
     ): Pair<File, File> {
@@ -44,12 +45,14 @@ class StreamQdqRoleTest {
         val b50Bytes = byteArrayOf(4, 5, 6)
         val idxBytes = byteArrayOf(7, 8, 9)
 
-        File(dir, stdName).writeBytes(stdBytes)
+        if (includeStd) File(dir, stdName).writeBytes(stdBytes)
         if (includeB50) File(dir, b50Name).writeBytes(b50Bytes)
         if (includeIndex) File(dir, idxName).writeBytes(idxBytes)
 
         val files = JSONArray()
-        files.put(JSONObject().put("name", stdName).put("sha256", sha256Hex(stdBytes)))
+        if (includeStd) {
+            files.put(JSONObject().put("name", stdName).put("sha256", sha256Hex(stdBytes)))
+        }
         if (includeB50) {
             files.put(JSONObject().put("name", b50Name).put("sha256", sha256Hex(b50Bytes)))
         }
@@ -63,9 +66,58 @@ class StreamQdqRoleTest {
             .put("sr", 48000)
             .put("rvc_version", rvcVersion)
             .put("files", files)
+        if (includeStd) manifest.put("generator", stdName)
+        if (includeB50) manifest.put("generator_b50", b50Name)
         if (includeIndex) manifest.put("index", idxName)
         File(dir, "manifest.json").writeText(manifest.toString(), Charsets.UTF_8)
         return root to dir
+    }
+
+    @Test
+    fun `single std generator is verified and reused for power save tier`() {
+        val (root, dir) = newRole("single_std", includeStd = true, includeB50 = false)
+        try {
+            val role = StreamQdqRole.open(dir)
+            assertEquals("single_std_stream_qdq.onnx", role.generatorFor(NativeEngineConfig.Tier.STANDARD).name)
+            assertEquals(role.generatorFor(NativeEngineConfig.Tier.STANDARD), role.generatorFor(NativeEngineConfig.Tier.POWER_SAVE))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun `single b50 generator is verified and reused for standard tier`() {
+        val (root, dir) = newRole("single_b50", includeStd = false, includeB50 = true)
+        try {
+            val role = StreamQdqRole.open(dir)
+            assertEquals("single_b50_stream_b50_qdq.onnx", role.generatorFor(NativeEngineConfig.Tier.POWER_SAVE).name)
+            assertEquals(role.generatorFor(NativeEngineConfig.Tier.POWER_SAVE), role.generatorFor(NativeEngineConfig.Tier.STANDARD))
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun `single generator must still be listed in sha manifest`() {
+        val (root, dir) = newRole("single_unsigned", includeStd = true, includeB50 = false)
+        try {
+            val manifest = JSONObject(File(dir, "manifest.json").readText())
+            manifest.put("files", JSONArray())
+            File(dir, "manifest.json").writeText(manifest.toString())
+            assertThrows(StreamQdqRoleException::class.java) { StreamQdqRole.open(dir) }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun `single generator file missing remains rejected`() {
+        val (root, dir) = newRole("single_missing", includeStd = true, includeB50 = false)
+        try {
+            File(dir, "single_missing_stream_qdq.onnx").delete()
+            assertThrows(StreamQdqRoleException::class.java) { StreamQdqRole.open(dir) }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test
+    fun `manifest declaring no generators is rejected`() {
+        val (root, dir) = newRole("no_generator", includeStd = false, includeB50 = false)
+        try { assertThrows(StreamQdqRoleException::class.java) { StreamQdqRole.open(dir) } }
+        finally { root.deleteRecursively() }
     }
 
     @Test
@@ -114,14 +166,12 @@ class StreamQdqRoleTest {
     }
 
     @Test
-    fun `open rejects a package missing the power save generator`() {
+    fun `open supports a package with a single std generator and tier fallback`() {
         val (root, dir) = newRole("mira", includeB50 = false)
         try {
-            val ex = assertThrows(StreamQdqRoleException::class.java) { StreamQdqRole.open(dir) }
-            assertTrue(ex.message.orEmpty(), ex.message.orEmpty().contains("生成器"))
-        } finally {
-            root.deleteRecursively()
-        }
+            val role = StreamQdqRole.open(dir)
+            assertEquals(role.generatorFor(NativeEngineConfig.Tier.STANDARD), role.generatorFor(NativeEngineConfig.Tier.POWER_SAVE))
+        } finally { root.deleteRecursively() }
     }
 
     @Test
@@ -130,9 +180,7 @@ class StreamQdqRoleTest {
         try {
             val role = StreamQdqRole.open(dir)
             File(dir, "mira_stream_b50_qdq.onnx").delete()
-            assertThrows(StreamQdqRoleException::class.java) {
-                role.generatorFor(NativeEngineConfig.Tier.POWER_SAVE)
-            }
+            assertEquals(role.generatorFor(NativeEngineConfig.Tier.STANDARD),role.generatorFor(NativeEngineConfig.Tier.POWER_SAVE))
             assertTrue(role.generatorFor(NativeEngineConfig.Tier.STANDARD).isFile)
         } finally {
             root.deleteRecursively()

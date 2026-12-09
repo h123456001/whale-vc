@@ -1,0 +1,66 @@
+package com.rvc.app
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import kotlin.math.PI
+import kotlin.math.sin
+
+class RoleReferenceProfilerTest {
+    @Test fun codecPcm16DecoderHonorsBufferInfoOffsetAndLittleEndian() {
+        val b=java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(111.toShort()).putShort((-16384).toShort()).putShort(8192.toShort()).putShort(222.toShort())
+        val decoded=RoleReferenceProfiler.decodePcmSlice(b,2,4,2,false)
+        assertEquals(1,decoded.size);assertEquals(((-16384/32768f)+(8192/32768f))/2f,decoded[0],1e-6f)
+    }
+    @Test fun codecFloatDecoderHonorsOffsetAndSize() {
+        val b=java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.LITTLE_ENDIAN).putFloat(99f).putFloat(.25f).putFloat(-.5f)
+        assertArrayEquals(floatArrayOf(.25f,-.5f),RoleReferenceProfiler.decodePcmSlice(b,4,8,1,true),0f)
+    }
+    @Test fun codecPcmDecoderRejectsOutOfBoundsSlice() {
+        val b=java.nio.ByteBuffer.allocate(4)
+        assertThrows(IllegalArgumentException::class.java){RoleReferenceProfiler.decodePcmSlice(b,2,4,1,false)}
+    }
+
+    @Test fun profileUsesRobustMedianF0ForReferenceTone() {
+        val f0=FloatArray(600){220f + if(it==0) 500f else 0f}
+        val pcm=FloatArray(16000){sin(2*PI*220*it/16000).toFloat()}
+        val p=RoleReferenceProfiler.analyzePcm16k(pcm,f0,"角色原声",123L)
+        assertEquals(220f,p.refF0Hz,0.1f);assertEquals(5,p.spectralBands5.size);assertEquals(123L,p.updatedAt)
+    }
+    @Test fun profileReturnsFiveFiniteRelativeBands() {
+        val pcm=FloatArray(16000){sin(2*PI*1000*it/16000).toFloat()}
+        val bands=RoleReferenceProfiler.spectralBands5(pcm)
+        assertEquals(5,bands.size);assertTrue(bands.all{it.isFinite()});assertTrue(bands.all{it<=0f})
+    }
+    @Test fun brighterRoleProducesPositiveHighBandEq() {
+        val role=floatArrayOf(-20f,-18f,-14f,-10f,-2f)
+        val user=floatArrayOf(-20f,-18f,-14f,-12f,-18f)
+        val eq=RoleReferenceProfiler.recommendEq(role,user)
+        assertTrue(eq[4]>0f);assertEquals(6f,eq[4],0f);assertTrue(eq.all{it in -6f..6f})
+    }
+    @Test fun darkerRoleProducesNegativeHighBandEq() {
+        val eq=RoleReferenceProfiler.recommendEq(floatArrayOf(-20f,-18f,-14f,-15f,-25f),floatArrayOf(-20f,-18f,-14f,-10f,-5f))
+        assertTrue(eq[4]<0f)
+    }
+    @Test fun roleMetaRoundTripsAllFields() {
+        val dir=Files.createTempDirectory("role-meta").toFile()
+        try { val p=RoleReferenceProfiler.Profile(198f,listOf(-20f,-15f,-9f,-4f,-12f),"sample.mp4",42L);RoleReferenceProfiler.write(dir,p);assertEquals(p,RoleReferenceProfiler.read(dir)) }
+        finally {dir.deleteRecursively()}
+    }
+    @Test fun oversizedRoleMetaIsRejectedOnRead() {
+        val dir=Files.createTempDirectory("role-meta-large").toFile()
+        try { File(dir,"role_meta.json").writeBytes(ByteArray(RoleReferenceProfiler.MAX_META_BYTES+1));assertNull(RoleReferenceProfiler.read(dir)) }
+        finally {dir.deleteRecursively()}
+    }
+    @Test fun invalidFiveBandProfileRejectedOnWrite() {
+        val dir=Files.createTempDirectory("role-meta-invalid").toFile()
+        try { assertThrows(IllegalArgumentException::class.java){RoleReferenceProfiler.write(dir,RoleReferenceProfiler.Profile(200f,listOf(1f,2f),"x",0L))} }
+        finally {dir.deleteRecursively()}
+    }
+    @Test fun metadataRequiresExactlyFiveBandsOnRead() {
+        val dir=Files.createTempDirectory("role-meta-bad").toFile()
+        try { File(dir,"role_meta.json").writeText("{\"refF0Hz\":200,\"spectralBands5\":[1,2],\"sourceLabel\":\"x\",\"updatedAt\":1}");assertNull(RoleReferenceProfiler.read(dir)) }
+        finally {dir.deleteRecursively()}
+    }
+}

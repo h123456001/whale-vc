@@ -42,6 +42,29 @@ class PthImportTest {
     private fun model(pkl: ByteArray = pickle()): File = zip(mapOf("archive/data.pkl" to pkl, "archive/data/0" to ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(1f).array()))
     private fun info(file: File) = PthImport.openPth(file).use { PthImport.info(it) }
 
+    @Test fun batchedMinMaxMatchesScalarReferenceAcrossChunks() {
+        val values = FloatArray(20003) { ((it * 37) % 1009 - 500) / 7f }
+        val expectedMin = values.minOrNull()!!; val expectedMax = values.maxOrNull()!!
+        val result = PthImport.minMax(java.nio.FloatBuffer.wrap(values), FloatArray(8192))
+        assertEquals(expectedMin, result.first, 0f); assertEquals(expectedMax, result.second, 0f)
+    }
+    @Test fun batchedMinMaxHonorsBufferPositionAndLimit() {
+        val b = java.nio.FloatBuffer.wrap(floatArrayOf(99f, -2f, 7f, 88f))
+        b.position(1); b.limit(3)
+        assertEquals(-2f to 7f, PthImport.minMax(b, FloatArray(1)))
+        assertEquals(3, b.position())
+    }
+    @Test fun batchedMinMaxHandlesSingleElement() {
+        assertEquals(3.5f to 3.5f, PthImport.minMax(java.nio.FloatBuffer.wrap(floatArrayOf(3.5f))))
+    }
+    @Test fun batchedMinMaxEmptyBufferReturnsFiniteZeroRange() {
+        assertEquals(0f to 0f, PthImport.minMax(java.nio.FloatBuffer.allocate(0)))
+    }
+    @Test fun batchedMinMaxAcceptsExactScratchChunk() {
+        val values = FloatArray(8192) { if (it == 0) -17f else if (it == 8191) 23f else it.toFloat() }
+        assertEquals(-17f to 8190f, PthImport.minMax(java.nio.FloatBuffer.wrap(values)))
+    }
+
     @Test fun openPthParsesV2FortyKhz() { val f = model(pickle(version = "v2", configLast = 40000)); try { val i = info(f); assertEquals("v2", i.version); assertEquals(40000, i.sr) } finally { f.delete() } }
     @Test fun missingVersionWithStringSrDefaultsToV1ThirtyTwoKhz() { val f = model(pickle(version = null, srString = "32k", configLast = null)); try { val i = info(f); assertEquals("v1", i.version); assertEquals(32000, i.sr) } finally { f.delete() } }
     @Test fun configLastNumericSupportsFortyEightKhz() { val f = model(pickle(configLast = 48000)); try { assertEquals(48000, info(f).sr) } finally { f.delete() } }
