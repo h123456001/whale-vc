@@ -114,8 +114,12 @@ fun GlassModelScreen(
     val catalogError by vm.catalogError.collectAsStateWithLifecycle()
     val onlineRoles by vm.onlineRoles.collectAsStateWithLifecycle()
     val downloading by vm.downloading.collectAsStateWithLifecycle()
+    val downloadingRoleId by vm.downloadingRoleId.collectAsStateWithLifecycle()
     val downloadProgress by vm.downloadProgress.collectAsStateWithLifecycle()
     val downloadState by vm.downloadState.collectAsStateWithLifecycle()
+    val pthImporting = downloading && downloadState.orEmpty().let { state ->
+        state.contains(".pth") || state.contains("双档音色") || state.contains("关联可选索引") || state.contains("注册音色") || state == "导入完成"
+    }
     val importResult by vm.importResult.collectAsStateWithLifecycle()
 
     var subTab by remember { mutableIntStateOf(0) } // 0=我的模型, 1=模型广场
@@ -201,6 +205,17 @@ fun GlassModelScreen(
         pendingPthUri = uri
         pendingPthDisplayName = uri?.let(::pthDisplayName)
     }
+    val smartImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val displayName = pthDisplayName(uri)
+            if (SmartImportRoute.classify(displayName) == SmartImportKind.PTH) {
+                pendingPthUri = uri
+                pendingPthDisplayName = displayName
+            } else {
+                vm.importRole(uri)
+            }
+        }
+    }
     val keyBase = remember { keyVal }
     val rmsBase = remember { rmsVal }
     val idxBase = remember { idxVal }
@@ -236,6 +251,7 @@ fun GlassModelScreen(
         importZipPicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
     }
     fun launchPthImport() = importPthPicker.launch(arrayOf("*/*"))
+    fun launchSmartImport() = smartImportPicker.launch(arrayOf("*/*"))
 
     pendingPthUri?.let { pthUri ->
         androidx.compose.ui.window.Dialog(onDismissRequest = { pendingPthUri = null; pendingPthDisplayName = null }) {
@@ -292,7 +308,7 @@ fun GlassModelScreen(
                 )
                 Spacer(Modifier.weight(1f))
                 GlobalEnginePill(running = halActive, fault = halActive && !injectRunning, onClick = onGoBus)
-                ModelActionPill(text = "+ 导入", accent = true, onClick = ::launchZipImport)
+                ModelActionPill(text = "+ 导入", accent = true, onClick = ::launchSmartImport)
             }
         }
 
@@ -303,6 +319,15 @@ fun GlassModelScreen(
             reduceMotion = reduceMotion,
             onSelect = { subTab = it },
         )
+        if (pthImporting) {
+            ModelDownloadBanner(
+                downloading = true,
+                progress = downloadProgress,
+                statusText = downloadState,
+                catalogError = null,
+                showingSamples = false,
+            )
+        }
 
         AnimatedContent(
             targetState = subTab,
@@ -772,9 +797,9 @@ fun GlassModelScreen(
                 onRefresh = { vm.refreshCatalogRoles(); vm.refreshOnlineRoles() },
             )
             ModelDownloadBanner(
-                downloading = downloading,
+                downloading = downloading && !pthImporting,
                 progress = downloadProgress,
-                statusText = downloadState,
+                statusText = if (pthImporting) null else downloadState,
                 catalogError = catalogError,
                 showingSamples = showingSamples,
             )
@@ -789,7 +814,7 @@ fun GlassModelScreen(
                 items = shown,
                 currentRoleId = currentRoleId,
                 avatarRevision = avatarRevision,
-                downloading = downloading,
+                downloadingRoleId = downloadingRoleId,
                 onUseLocal = { r ->
                     vm.setCurrentRole(r.modelId)
                     subTab = 0

@@ -312,11 +312,29 @@ private fun RvcApp() {
         var onboarded by androidx.compose.runtime.remember {
             androidx.compose.runtime.mutableStateOf(_prefs.getBoolean("onboarded", false))
         }
-        if (!onboarded) {
-            OnboardingScreen(onDone = {
-                _prefs.edit().putBoolean("onboarded", true).apply()
-                onboarded = true
-            })
+        var requiredPermissions by androidx.compose.runtime.remember {
+            androidx.compose.runtime.mutableStateOf(PermissionGate.snapshot(_actCtx))
+        }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner, _actCtx) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) requiredPermissions = PermissionGate.snapshot(_actCtx)
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        val auditBypass = BuildConfig.DEBUG && UiAuditController.isActive()
+        if (!auditBypass && (!onboarded || !requiredPermissions.allRequiredGranted())) {
+            OnboardingScreen(
+                onSnapshotChanged = { requiredPermissions = it },
+                onDone = {
+                    if (PermissionGate.snapshot(_actCtx).allRequiredGranted()) {
+                        _prefs.edit().putBoolean("onboarded", true).apply()
+                        onboarded = true
+                        requiredPermissions = PermissionGate.snapshot(_actCtx)
+                    }
+                },
+            )
             return@CompositionLocalProvider
         }
         if (showDebug) {

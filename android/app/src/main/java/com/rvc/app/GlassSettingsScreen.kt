@@ -120,6 +120,7 @@ fun GlassSettingsScreen(
         if (uri != null) vm.importBaseModel(uri, importingBaseModelKind)
     }
     var showQnnLicense by remember { mutableStateOf(false) }
+    var advancedEngineOpen by remember { mutableStateOf(false) }
     var taps by remember { mutableIntStateOf(0) }
     // 【A3】无 journal 的孤立共享件备份：为空时整块不渲染，正常用户 0 视觉噪音。
     val retainedSummary by vm.retainedSharedSummary.collectAsStateWithLifecycle()
@@ -251,6 +252,34 @@ fun GlassSettingsScreen(
                     M3EngineChoice("power_save", "省电", "500ms", nativeTier, vm::setNativeTier, Modifier.weight(1f))
                     M3EngineChoice("advanced", "高级", "250ms", nativeTier, vm::setNativeTier, Modifier.weight(1f))
                 }
+                NativeBaseModelRow(
+                    kind = NativeBaseModels.Kind.HUBERT,
+                    ready = baseModelStatus.hubertReady,
+                    downloading = downloading,
+                    onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.HUBERT) },
+                    onImport = { importingBaseModelKind = NativeBaseModels.Kind.HUBERT; baseModelPicker.launch(arrayOf("*/*")) },
+                )
+                NativeBaseModelRow(
+                    kind = NativeBaseModels.Kind.RMVPE,
+                    ready = baseModelStatus.rmvpeReady,
+                    downloading = downloading,
+                    onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.RMVPE) },
+                    onImport = { importingBaseModelKind = NativeBaseModels.Kind.RMVPE; baseModelPicker.launch(arrayOf("*/*")) },
+                )
+                if (downloading) {
+                    LinearProgressIndicator(progress = downloadProgress / 100f, modifier = Modifier.fillMaxWidth())
+                    Text(downloadState ?: "正在处理…", fontSize = 11.sp, color = GlassPalette.Ink3)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(GlassPalette.PillShape).clickable { advancedEngineOpen = !advancedEngineOpen }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (advancedEngineOpen) "⌄ 高级引擎与加速" else "› 高级引擎与加速", fontSize = 13.sp, color = GlassPalette.Primary, fontWeight = FontWeight(600))
+                    Spacer(Modifier.weight(1f))
+                    Text("F0 · 拼接 · FCPE · QNN", fontSize = 10.5.sp, color = GlassPalette.Ink3)
+                }
+                AnimatedVisibility(visible = advancedEngineOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("F0 算法", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     M3EngineChoice("rmvpe", "RMVPE", "默认", nativeF0Backend, vm::setF0Backend, Modifier.weight(1f))
@@ -270,49 +299,14 @@ fun GlassSettingsScreen(
                         color = if (nativePerf != null) GlassPalette.Ok else GlassPalette.Ink3,
                     )
                 }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
-                Text("原生引擎基础模型", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
-                Text(
-                    "模型仅在你点击“下载”后联网；也可从本地选择 ONNX 文件导入。HuBERT 为第三方模型，使用前请确认授权。",
-                    fontSize = 11.sp, color = GlassPalette.Ink3,
+                NativeBaseModelRow(
+                    kind = NativeBaseModels.Kind.FCPE,
+                    ready = baseModelStatus.fcpeReady,
+                    downloading = downloading,
+                    onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.FCPE) },
+                    onImport = { importingBaseModelKind = NativeBaseModels.Kind.FCPE; baseModelPicker.launch(arrayOf("*/*")) },
                 )
-                NativeBaseModels.Kind.entries.forEach { kind ->
-                    val ready = when (kind) {
-                        NativeBaseModels.Kind.HUBERT -> baseModelStatus.hubertReady
-                        NativeBaseModels.Kind.RMVPE -> baseModelStatus.rmvpeReady
-                        NativeBaseModels.Kind.FCPE -> baseModelStatus.fcpeReady
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "${kind.title}（${if (kind.required) "必选" else "可选"} · ${(kind.size + 512L * 1024) / (1024 * 1024)} MB · ${kind.licenseLabel}）",
-                                fontSize = 12.sp, color = GlassPalette.Ink, modifier = Modifier.weight(1f),
-                            )
-                            Text(if (ready) "已就绪" else "缺失", fontSize = 11.sp, color = if (ready) GlassPalette.Ok else GlassPalette.Ink3)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(
-                                text = if (downloading) "处理中…" else "下载",
-                                onClick = { if (!downloading) vm.downloadBaseModel(kind) },
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                text = "本地导入",
-                                onClick = {
-                                    if (!downloading) {
-                                        importingBaseModelKind = kind
-                                        baseModelPicker.launch(arrayOf("*/*"))
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-                if (downloading) {
-                    LinearProgressIndicator(progress = downloadProgress / 100f, modifier = Modifier.fillMaxWidth())
-                    Text(downloadState ?: "处理中…", fontSize = 11.sp, color = GlassPalette.Ink3)
-                } else if (!importResult.isNullOrBlank()) {
+                if (!downloading && !importResult.isNullOrBlank()) {
                     Text(importResult!!, fontSize = 11.sp, color = GlassPalette.Ink3)
                 }
                 Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
@@ -345,6 +339,8 @@ fun GlassSettingsScreen(
                     )
                 }
                 Text("QNN 仅在用户同意后从官方源按需下载；APK 不内置高通专有库。除 V75 外尚未真机验证。", fontSize = 10.5.sp, color = GlassPalette.Ink3)
+                    }
+                }
             }
         }
 
@@ -649,6 +645,35 @@ fun GlassSettingsScreen(
                 )
             }
         } }
+    }
+}
+
+@Composable
+private fun NativeBaseModelRow(
+    kind: NativeBaseModels.Kind,
+    ready: Boolean,
+    downloading: Boolean,
+    onDownload: () -> Unit,
+    onImport: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(GlassPalette.wellBackground()).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text(kind.title, fontSize = 12.sp, fontWeight = FontWeight(600), color = GlassPalette.Ink, modifier = Modifier.weight(1f))
+        Text(
+            if (ready) "已就绪" else "待获取",
+            fontSize = 10.5.sp,
+            color = if (ready) GlassPalette.Ok else GlassPalette.Warn,
+            modifier = Modifier.clip(GlassPalette.PillShape).background(if (ready) GlassPalette.okSoft() else GlassPalette.warnSoft()).padding(horizontal = 7.dp, vertical = 3.dp),
+        )
+        if (ready) {
+            TextButton(text = "重导", onClick = onImport)
+        } else {
+            TextButton(text = if (downloading) "处理中" else "下载", onClick = onDownload)
+            TextButton(text = "导入", onClick = onImport)
+        }
     }
 }
 

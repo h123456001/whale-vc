@@ -366,7 +366,7 @@ internal fun ModelDownloadBanner(
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth((progress / 100f).coerceIn(0.05f, 1f))
+                        .fillMaxWidth((progress / 100f).coerceIn(0f, 1f))
                         .height(4.dp)
                         .clip(GlassPalette.PillShape)
                         .background(GlassPalette.Primary),
@@ -382,7 +382,7 @@ internal fun ModelHubGrid(
     items: List<ModelHubItem>,
     currentRoleId: String?,
     avatarRevision: Long,
-    downloading: Boolean,
+    downloadingRoleId: String?,
     onUseLocal: (RoleInfo) -> Unit,
     onManageLocal: (RoleInfo) -> Unit,
     onDownloadCloud: (ModelHubItem) -> Unit,
@@ -398,7 +398,7 @@ internal fun ModelHubGrid(
                         item = item,
                         active = item.localRole?.modelId == currentRoleId && currentRoleId != null,
                         avatarRevision = avatarRevision,
-                        downloading = downloading,
+                        downloading = item.onlineEntry?.first?.id == downloadingRoleId,
                         onPrimaryAction = {
                             if (item.localRole != null) {
                                 if (item.incompleteReason == null) onUseLocal(item.localRole)

@@ -417,8 +417,12 @@ object AppAudioPreview {
             var aec: android.media.audiofx.AcousticEchoCanceler? = null
             var ns: android.media.audiofx.NoiseSuppressor? = null
             var agc: android.media.audiofx.AutomaticGainControl? = null
+            val failed = java.util.concurrent.atomic.AtomicBoolean(false)
             try {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    throw SecurityException("缺少麦克风权限，请先允许录音权限")
+                }
                 // 【ADPF 大核调度会话（API 31+，借鉴 mobile-rvc）】
                 // 向 Android PerformanceHintManager 申报音频推理线程与块预算目标，
                 // 防止切后台 / 微信前台时 HyperOS 将推理线程降频到能效小核引起延迟抖动。
@@ -695,9 +699,10 @@ object AppAudioPreview {
                 // M3 production path: native inference on the dedicated SPSC pipeline.
                 runTriplePipeline(
                     tripleSession, sid, rec, track, capIsFloat, rnn, rack,
-                    core, context, onStatus, nativeEngine!!, tier.blockSamples,
+                    core, context, onStatus, nativeEngine!!, tier.blockSamples, failed,
                 )
             } catch (t: Throwable) {
+                failed.set(true)
                 Log.e(TAG, "preview failed", t)
                 onStatus("试听失败：${t.message ?: t.javaClass.simpleName}")
             } finally {
@@ -706,7 +711,7 @@ object AppAudioPreview {
                 var captureGroupHandedOff = false
                 var playbackHandedOff = false
                 // Stop inference executors and close their owned model sessions before releasing audio IO.
-                runCatching { nativeEngine?.stop() }
+                runCatching { nativeEngine?.stop(silent = failed.get()) }
                 if (activeNativeEngine === nativeEngine) activeNativeEngine = null
                 tripleSession?.let { sess ->
                     sess.stopping = true
@@ -840,6 +845,7 @@ object AppAudioPreview {
         onStatus: (String) -> Unit,
         nativeEngine: NativeRvcEngine,
         hopSamples: Int,
+        failed: java.util.concurrent.atomic.AtomicBoolean,
     ) {
         sess.inputRate = INPUT_RATE
         sess.outputRate = OUTPUT_RATE
@@ -852,7 +858,10 @@ object AppAudioPreview {
         }
         val readPolicy = CaptureReadPolicy(
             park = { java.util.concurrent.locks.LockSupport.parkNanos(it) },
-            fail = { reason -> signalTripleFatal(sess, IllegalStateException(reason), onStatus, "采集失败") },
+            fail = { reason ->
+                failed.set(true)
+                signalTripleFatal(sess, IllegalStateException(reason), onStatus, "采集失败")
+            },
         )
         sess.captureHandoff = captureClose
         sess.playbackHandoff = playbackClose
@@ -944,6 +953,7 @@ object AppAudioPreview {
                 }
             } catch (t: Throwable) {
                 if (!sess.stopping) {
+                    failed.set(true)
                     Log.e(TAG, "capture failed", t)
                     signalTripleFatal(sess, t, onStatus, "采集失败")
                 }
@@ -980,6 +990,7 @@ object AppAudioPreview {
                 }
             } catch (t: Throwable) {
                 if (!sess.stopping) {
+                    failed.set(true)
                     Log.e(TAG, "playback failed", t)
                     signalTripleFatal(sess, t, onStatus, "播放失败")
                 }

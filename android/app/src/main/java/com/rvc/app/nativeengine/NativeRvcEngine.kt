@@ -29,6 +29,7 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.os.Process
 import android.util.Log
+import com.rvc.app.NativeFailurePolicy
 import java.io.File
 import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
@@ -621,11 +622,15 @@ class NativeRvcEngine(
                 synEnqueued = true
                 done?.let { runCatching { it.await() } }
             } catch (t: Throwable) {
-                Log.e(TAG, "native 特征失败", t)
-                onStatus("特征失败：${t.message}（本块已补静音）")
-                // 只有合成任务尚未入队时才由这里补静音；已入队时名额归合成任务的 finally 释放，
-                // 在此再补一次会 double-finish（NativeBlockOrder.finish 的 check 会抛错）。
-                if (!synEnqueued) emitSilence(block, tAvail)
+                if (NativeFailurePolicy.suppressFeatureFailure(running, t is java.util.concurrent.RejectedExecutionException)) {
+                    Log.d(TAG, "native feature task ended during stop", t)
+                    if (!synEnqueued) runCatching { blockOrder.finish() }
+                } else {
+                    Log.e(TAG, "native 特征失败", t)
+                    onStatus("特征失败：${t.message}（本块已补静音）")
+                    // 只有合成任务尚未入队时才由这里补静音；已入队时名额归合成任务的 finally 释放。
+                    if (!synEnqueued) emitSilence(block, tAvail)
+                }
             }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
@@ -827,7 +832,7 @@ class NativeRvcEngine(
     }
 
     /** 停止引擎：中断两个执行器，等会话调用真正退出后关 owned sessions；进程级 ORT Environment 不归本引擎所有。 */
-    fun stop() {
+    fun stop(silent: Boolean = false) {
         if (!running) {
             featExec.shutdownNow()
             synExec.shutdownNow()
@@ -838,7 +843,7 @@ class NativeRvcEngine(
         featExec.shutdownNow()
         synExec.shutdownNow()
         closeSessionsWhenWorkersExit()
-        onStatus("原生引擎已停止")
+        if (NativeFailurePolicy.shouldReportStop(silent)) onStatus("原生引擎已停止")
         Log.i(TAG, "native stop blocks=$nBlocks dropped=$dropped gated=$gated")
     }
 

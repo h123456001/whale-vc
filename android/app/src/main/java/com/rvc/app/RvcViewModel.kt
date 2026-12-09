@@ -497,6 +497,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         if (_downloading.value) { _importResult.value = "已有下载或导入任务正在进行"; return }
         _downloading.value = true
         _downloadProgress.value = 0
+        _downloadState.value = "正在准备导入 .pth…"
         viewModelScope.launch {
             _importResult.value = null
             try {
@@ -505,7 +506,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 val result = withContext(Dispatchers.IO) {
                     val converted = PthConvert.run(
                         app, uri, displayName,
-                        progress = { stage ->
+                        progress = { stage, pct ->
+                            _downloadProgress.value = pct.coerceIn(0, 100)
                             _downloadState.value = (if (engineWasRunning) "变声运行中（导入不影响）· " else "") + stage
                         },
                         onFail = { message -> _importResult.value = message },
@@ -523,6 +525,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     var index = converted.indexBin
                     var warning: String? = null
                     if (indexUri != null) {
+                        _downloadProgress.value = 97
+                        _downloadState.value = "正在关联可选索引…"
                         val stagingDir = converted.generatorStd.parentFile
                         if (stagingDir == null || !stagingDir.name.startsWith(".pth-stage-")) {
                             throw IllegalStateException("该音色已存在，如需更新索引请先删除后重新导入")
@@ -532,6 +536,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                             .onFailure { warning = "索引未关联：${it.message ?: "格式不支持"}" }
                     }
                     RoleManager.registerImportedRole(core.filesDir, converted.vid, converted.generatorStd, converted.generatorB50, index, converted.sr, converted.version)
+                    _downloadProgress.value = 100
+                    _downloadState.value = "导入完成"
                     converted.vid to warning
                 }
                 if (result != null) {
@@ -543,7 +549,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 PthInstall.invalidate(uri.toString(), displayName)
                 _downloading.value = false
-                _downloadProgress.value = 0
+                if (_importResult.value?.startsWith("音色已导入：") != true) _downloadProgress.value = 0
                 _downloadState.value = null
             }
         }
@@ -743,6 +749,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     val downloadState: StateFlow<String?> = _downloadState.asStateFlow()
     val downloadProgress: StateFlow<Int> = _downloadProgress.asStateFlow()
     val downloading: StateFlow<Boolean> = _downloading.asStateFlow()
+    private val _downloadingRoleId = MutableStateFlow<String?>(null)
+    val downloadingRoleId: StateFlow<String?> = _downloadingRoleId.asStateFlow()
 
     data class BaseModelStatus(val hubertReady: Boolean, val rmvpeReady: Boolean, val fcpeReady: Boolean)
 
@@ -920,7 +928,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
 
     /** 从 catalog 下载在线角色(自动选源)。 */
     fun downloadOnlineRole(role: Catalog.RoleEntry, file: Catalog.RoleFile) {
-        if (_downloading.value) return
+        if (_downloading.value) { _importResult.value = "已有下载或导入任务正在进行"; return }
+        _downloadingRoleId.value = role.id
         _downloading.value = true
         _downloadProgress.value = 0
         _downloadState.value = "探测角色源…"
@@ -959,6 +968,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             }
             _downloadState.value = result
             _downloading.value = false
+            _downloadingRoleId.value = null
         }
     }
 
