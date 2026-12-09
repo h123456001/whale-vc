@@ -18,9 +18,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,14 +52,16 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
     val f0Backend = vm?.f0BackendSetting?.collectAsStateWithLifecycle()?.value ?: "rmvpe"
     val scope=rememberCoroutineScope()
     val library=remember(context){SoundboardLibrary(context,AudioMixBus.soundboard)}
-    val vinyl=remember(context){LocalTrackStreamer(context)}
+    val vinyl=remember(context){AudioMixBus.ensureVinyl(context.applicationContext)}
     var selectedSlot by remember{mutableIntStateOf(0)}
     var consumed by remember{mutableLongStateOf(0L)}
     var trackVolume by remember{mutableStateOf(vinyl.volume)}
     var loopTrack by remember{mutableStateOf(false)}
-    var localTrackTitle by remember{mutableStateOf("选择本地伴奏开始播放")}
+    var localTrackTitle by remember{mutableStateOf(AudioMixBus.vinylTitle)}
     val vinylRotation = ((consumed.toDouble()/LocalTrackStreamer.SAMPLE_RATE*198.0)%360.0).toFloat()
     var vadEnabled by remember{mutableStateOf(AudioMixBus.vad.enabled)}
+    var ambientPct by remember{mutableFloatStateOf(AudioMixBus.ambient.percent)}
+    var targetCenterHz by remember{mutableIntStateOf(210)}
     var calibrationPlans by remember{mutableStateOf<List<VoiceAutoCalibrator.Plan>>(emptyList())}
     var calibrationStatus by remember{mutableStateOf("念一段 3 秒语音，自动生成三套声纹参数")}
     var externalTrack by remember{mutableStateOf<com.rvc.app.vinyl.VinylMediaBridge.SystemTrack?>(null)}
@@ -73,10 +75,9 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
         if(uri!=null){runCatching{context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)};scope.launch(Dispatchers.IO){
             runCatching{vinyl.loadTrack(uri)}
             val name=runCatching{context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->if(c.moveToFirst())c.getString(0) else null}}.getOrNull() ?: "本地伴奏"
-            kotlinx.coroutines.withContext(Dispatchers.Main){localTrackTitle=name;AudioMixBus.vinyl=vinyl}
+            kotlinx.coroutines.withContext(Dispatchers.Main){localTrackTitle=name;AudioMixBus.vinylTitle=name}
         }}
     }
-    DisposableEffect(vinyl){AudioMixBus.vinyl=vinyl;onDispose{AudioMixBus.vinyl=null;scope.launch(Dispatchers.IO){vinyl.close()}}}
     LaunchedEffect(vinyl){while(true){consumed=vinyl.consumedSamples;delay(100)}}
     Column(modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("音效板 / 语音包",fontSize=14.sp,color=GlassPalette.Ink)
@@ -89,8 +90,9 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
         Text("RNNoise 残差环境音",fontSize=14.sp,color=GlassPalette.Ink)
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             Text("默认关闭 · 推荐 8%–15%",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
-            GlassSwitch(on=AudioMixBus.ambient.percent>0f,onChange={AudioMixBus.ambient.percent=if(it).12f else 0f})
+            GlassSwitch(on=ambientPct>0f,onChange={enabled->ambientPct=if(enabled) .12f else 0f;AudioMixBus.ambient.percent=ambientPct})
         }
+        Slider(value=ambientPct,onValueChange={ambientPct=it;AudioMixBus.ambient.percent=it},valueRange=0f..0.25f,modifier=Modifier.fillMaxWidth())
         Text("Silero VAD 智能人声门限（可选）",fontSize=14.sp,color=GlassPalette.Ink)
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             Text(if(vadModel!=null)"SHA-256 验证模型已就绪" else "无模型时回退实例级能量门",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
@@ -99,15 +101,21 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
                 if(enabled && vadModel!=null) scope.launch(Dispatchers.IO){ runCatching{ AudioMixBus.loadVadModel(vadModel) } }
             })
         }
-        Text("一键声纹自标定",fontSize=14.sp,color=GlassPalette.Ink)
+        Text("一键声纹自标定 · 目标音域 ${targetCenterHz}Hz",fontSize=14.sp,color=GlassPalette.Ink)
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            listOf("萝莉" to 245,"女声" to 210,"少年" to 160,"磁性男" to 115).forEach { (label,hz)->
+                TextButton(text=if(targetCenterHz==hz)"$label ${hz}Hz · 选中" else "$label ${hz}Hz",onClick={targetCenterHz=hz})
+            }
+        }
         Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
             Text(calibrationStatus,fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
             TextButton(text=if(canCalibrate)"录 3 秒" else "引擎运行中",onClick={
+                val selectedTargetCenterHz=targetCenterHz.toFloat()
                 if(canCalibrate) scope.launch(Dispatchers.IO) {
             val result=runCatching {
                         val captured=VoiceCalibrationCapture.record3Seconds(context)
                         val estimate=VoiceCalibrationF0.estimate(context.filesDir,captured,f0Backend)
-                        estimate to VoiceAutoCalibrator.calibrate(estimate.frames)
+                        estimate to VoiceAutoCalibrator.calibrate(estimate.frames,selectedTargetCenterHz)
                     }
                     kotlinx.coroutines.withContext(Dispatchers.Main) {
                         result.onSuccess { (estimate,calibration)->calibrationPlans=calibration.plans;calibrationStatus="${estimate.backend} · f0 %.0f Hz · 应用后写入音色参数".format(calibration.medianF0) }

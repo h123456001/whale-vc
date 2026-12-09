@@ -50,7 +50,7 @@ class SileroVadOrtAdapter(model:File):SileroVadGate.Predictor,AutoCloseable {
     override fun probability(input576:FloatArray,state256:FloatArray,sampleRate:Int):Float {
         val audio=OnnxTensor.createTensor(env,java.nio.FloatBuffer.wrap(input576),longArrayOf(1,576))
         val state=OnnxTensor.createTensor(env,java.nio.FloatBuffer.wrap(state256),longArrayOf(2,1,128))
-        val sr=OnnxTensor.createTensor(env,java.nio.LongBuffer.wrap(longArrayOf(sampleRate.toLong())),longArrayOf(1))
+        val sr=OnnxTensor.createTensor(env,java.nio.LongBuffer.wrap(longArrayOf(sampleRate.toLong())),longArrayOf())
         return audio.use { a->state.use { s->sr.use { rate->session.run(mapOf("input" to a,"state" to s,"sr" to rate)).use { result ->
             val probability=((result[0] as OnnxTensor).floatBuffer.get(0)).coerceIn(0f,1f)
             val outputState=(result[1] as OnnxTensor).floatBuffer

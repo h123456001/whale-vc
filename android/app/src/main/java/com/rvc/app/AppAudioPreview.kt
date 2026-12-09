@@ -929,8 +929,8 @@ object AppAudioPreview {
                     if (rnn != null) {
                         System.arraycopy(captureBuf, 0, rawCopy, 0, n)
                         val m = rnn.process(captureBuf, rnnOut)
+                        AudioMixBus.captureRawResidual(rawCopy, n, rnnOut, m)
                         if (m > 0) {
-                            AudioMixBus.captureRawResidual(rawCopy, n, rnnOut, m)
                             block = rnnOut; nproc = m
                         }
                     }

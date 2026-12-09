@@ -4,6 +4,7 @@
  */
 package com.rvc.app
 
+import android.content.Context
 import com.rvc.app.nativeengine.AmbientResidualSync
 import com.rvc.app.nativeengine.SileroVadGate
 import com.rvc.app.soundboard.BgmSoftLimiter
@@ -17,6 +18,11 @@ object AudioMixBus {
     private var vadAdapter: com.rvc.app.nativeengine.SileroVadOrtAdapter? = null
     val ambient = AmbientResidualSync()
     @Volatile var vinyl: LocalTrackStreamer? = null
+    @Volatile var vinylTitle: String = "选择本地伴奏开始播放"
+    @Synchronized fun ensureVinyl(appContext: Context): LocalTrackStreamer {
+        vinyl?.let { return it }
+        return LocalTrackStreamer(appContext.applicationContext).also { vinyl = it }
+    }
     @Volatile var lagP50Ms: Long = 0L
     @Synchronized fun loadVadModel(file: java.io.File) {
         val adapter=com.rvc.app.nativeengine.SileroVadOrtAdapter(file)
