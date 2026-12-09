@@ -48,34 +48,64 @@ internal fun OnboardingScreen(
     val context = LocalContext.current
     var snapshot by remember { mutableStateOf(PermissionGate.snapshot(context)) }
     var optionalInstallGranted by remember { mutableStateOf(PermissionGate.canInstallPackages(context)) }
+    var automaticAuthorization by remember { mutableStateOf(false) }
+    var requestedPermission by remember { mutableStateOf<RequiredPermission?>(null) }
+    var settingsPermissionPending by remember { mutableStateOf(false) }
+    var advanceAuthorization: (() -> Unit)? = null
     val lifecycleOwner = LocalLifecycleOwner.current
     fun refresh() {
         snapshot = PermissionGate.snapshot(context)
         optionalInstallGranted = PermissionGate.canInstallPackages(context)
         onSnapshotChanged(snapshot)
     }
+    fun finishRuntimePermission(permission: RequiredPermission, granted: Boolean) {
+        refresh()
+        requestedPermission = null
+        if (automaticAuthorization) {
+            if (granted) advanceAuthorization?.invoke() else automaticAuthorization = false
+        }
+    }
     DisposableEffect(lifecycleOwner, context) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refresh() }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refresh()
+                val waiting = requestedPermission
+                if (automaticAuthorization && settingsPermissionPending && waiting != null) {
+                    settingsPermissionPending = false
+                    if (waiting !in snapshot.missing()) {
+                        requestedPermission = null
+                        advanceAuthorization?.invoke()
+                    } else {
+                        requestedPermission = null
+                        automaticAuthorization = false
+                    }
+                }
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
-    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh() }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> finishRuntimePermission(RequiredPermission.MICROPHONE, granted) }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> finishRuntimePermission(RequiredPermission.NOTIFICATIONS, granted) }
+    val storageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> finishRuntimePermission(RequiredPermission.ALL_FILES, granted) }
 
     fun openSystemIntent(intent: Intent) {
         runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
     }
     fun request(permission: RequiredPermission) {
+        requestedPermission = permission
+        settingsPermissionPending = permission == RequiredPermission.BACKGROUND_UNRESTRICTED ||
+            (permission == RequiredPermission.ALL_FILES && Build.VERSION.SDK_INT >= 33)
         when (permission) {
             RequiredPermission.MICROPHONE -> micLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
-            RequiredPermission.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) else refresh()
+            RequiredPermission.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) else finishRuntimePermission(permission, true)
             RequiredPermission.ALL_FILES -> if (Build.VERSION.SDK_INT >= 33) {
                 val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}"))
                 runCatching { context.startActivity(intent) }.onFailure {
                     openSystemIntent(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 }
-            } else micLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+            } else storageLauncher.launch(android.Manifest.permission.READ_EXTERNAL_STORAGE)
             RequiredPermission.BACKGROUND_UNRESTRICTED -> {
                 val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
                 runCatching { context.startActivity(intent) }.onFailure {
@@ -84,7 +114,14 @@ internal fun OnboardingScreen(
             }
         }
     }
-    fun nextPermission() { snapshot.nextMissing()?.let(::request) }
+    fun nextPermission() {
+        val next = snapshot.nextMissing()
+        if (next == null) {
+            automaticAuthorization = false
+            requestedPermission = null
+        } else request(next)
+    }
+    advanceAuthorization = { nextPermission() }
 
     LaunchedEffect(Unit) { refresh() }
     val missing = snapshot.missingCount()
@@ -107,7 +144,10 @@ internal fun OnboardingScreen(
         }
         TextButton(
             text = "一键逐项授权${if (missing > 0) "（还差 $missing 项）" else "（已完成）"}",
-            onClick = { nextPermission() },
+            onClick = {
+                automaticAuthorization = true
+                nextPermission()
+            },
             modifier = Modifier.fillMaxWidth(),
         )
         TextButton(
