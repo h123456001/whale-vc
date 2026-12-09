@@ -38,6 +38,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +72,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
 import top.yukonga.miuix.kmp.basic.Slider
@@ -127,9 +132,25 @@ fun GlassSettingsScreen(
     var customBackground by remember { mutableStateOf(themeStore.image() != null) }
     var islandEnabled by remember { mutableStateOf(settingsContext.getSharedPreferences("island", 0).getBoolean("enabled", false)) }
     val photoImportScope = rememberCoroutineScope()
+    val blurDp by com.rvc.app.theme.CustomThemeStore.blurDp.collectAsState()
+    val overlayAlpha by com.rvc.app.theme.CustomThemeStore.overlayAlpha.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hotkeyEnabled by remember { mutableStateOf(false) }
+    fun refreshHotkeyEnabled() {
+        val enabled = android.provider.Settings.Secure.getString(settingsContext.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        hotkeyEnabled = enabled.split(':').mapNotNull { android.content.ComponentName.unflattenFromString(it) }.any {
+            it.packageName == settingsContext.packageName && it.className == com.rvc.app.hotkey.VolumeKeyService::class.java.name
+        }
+    }
+    DisposableEffect(lifecycleOwner, settingsContext) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refreshHotkeyEnabled() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) { refreshHotkeyEnabled() }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            settingsContext.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { settingsContext.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             photoImportScope.launch(kotlinx.coroutines.Dispatchers.IO) { themeStore.import(uri) }
         }
     }
@@ -420,12 +441,12 @@ fun GlassSettingsScreen(
                 GlassActionButton("选择照片", onClick = { photoPicker.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f))
                 GlassActionButton("恢复极光", onClick = { themeStore.clear(); customBackground = false }, modifier = Modifier.weight(1f))
             }
-            Text("背景模糊 ${themeStore.blur().toInt()}dp", fontSize=12.sp, color=GlassPalette.Ink2)
-            Slider(value=themeStore.blur(), onValueChange={ themeStore.setBlur(it) }, valueRange=0f..25f, modifier=Modifier.fillMaxWidth())
-            Text("蒙层压暗 ${(themeStore.overlay()*100).toInt()}%", fontSize=12.sp, color=GlassPalette.Ink2)
-            Slider(value=themeStore.overlay(), onValueChange={ themeStore.setOverlay(it) }, valueRange=0f..1f, modifier=Modifier.fillMaxWidth())
+            Text("背景模糊 ${blurDp.toInt()}dp", fontSize=12.sp, color=GlassPalette.Ink2)
+            Slider(value=blurDp, onValueChange={ themeStore.setBlur(it) }, valueRange=0f..25f, modifier=Modifier.fillMaxWidth())
+            Text("蒙层压暗 ${(overlayAlpha*100).toInt()}%", fontSize=12.sp, color=GlassPalette.Ink2)
+            Slider(value=overlayAlpha, onValueChange={ themeStore.setOverlay(it) }, valueRange=0f..1f, modifier=Modifier.fillMaxWidth())
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                listOf(0xFF5B8CFF,0xFFF27297,0xFFD56BFF,0xFF2FD3A6,0xFF1A1A22).forEach { color ->
+                listOf(0xFFEC6A4A,0xFF5B8CFF,0xFFF27297,0xFFD56BFF,0xFF2FD3A6,0xFF1A1A22).forEach { color ->
                     androidx.compose.foundation.layout.Box(Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(99.dp)).background(androidx.compose.ui.graphics.Color(color)).clickable {
                         themeStore.setAccent(color.toInt())
                         GlassPalette.setThemePrimary(androidx.compose.ui.graphics.Color(color))
@@ -437,8 +458,7 @@ fun GlassSettingsScreen(
                 settingsContext.getSharedPreferences("island",0).edit().putBoolean("enabled",enabled).apply()
                 com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext,enabled)
             })
-            SettingsSwitchRow(title="物理音量键盲操（可选）", subtitle="需在系统无障碍中手动启用；仅接收音量键，不读取屏幕", checked=settingsContext.getSharedPreferences("island",0).getBoolean("hotkey_hint",false), onCheckedChange={ enabled ->
-                settingsContext.getSharedPreferences("island",0).edit().putBoolean("hotkey_hint",enabled).apply()
+            SettingsSwitchRow(title="物理音量键盲操（可选）", subtitle="需在系统无障碍中手动启用；仅接收音量键，不读取屏幕", checked=hotkeyEnabled, onCheckedChange={
                 settingsContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
             })
         } }

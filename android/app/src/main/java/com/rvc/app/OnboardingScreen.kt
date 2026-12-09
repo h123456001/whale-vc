@@ -97,8 +97,7 @@ internal fun OnboardingScreen(
     }
     fun request(permission: RequiredPermission) {
         requestedPermission = permission
-            (permission == RequiredPermission.ALL_FILES && Build.VERSION.SDK_INT >= 33) ||
-            permission == RequiredPermission.OVERLAY
+        settingsPermissionPending = PermissionSettingsPolicy.requiresResume(permission, Build.VERSION.SDK_INT)
         when (permission) {
             RequiredPermission.MICROPHONE -> micLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
             RequiredPermission.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) else finishRuntimePermission(permission, true)

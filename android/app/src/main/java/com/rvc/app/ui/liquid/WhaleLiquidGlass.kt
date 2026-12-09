@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -27,7 +26,7 @@ private const val LIQUID_SHADER = """
    float rim = 1.0 - smoothstep(0.0, 0.10, min(edge.x, edge.y));
    float2 refracted = p + (uv - 0.5) * (2.0 * rim);
    half4 c = content.eval(refracted);
-   return half4(c.rgb + half3(0.16 * rim), max(c.a, half(0.18)));
+   return half4(c.rgb + half3(0.14 * rim * c.a), c.a);
  }
 """
 

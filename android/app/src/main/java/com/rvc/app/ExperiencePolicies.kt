@@ -56,6 +56,17 @@ internal object PermissionGate {
         android.os.Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
 }
 
+internal object PermissionSettingsPolicy {
+    fun requiresResume(permission: RequiredPermission, sdkInt: Int): Boolean =
+        permission == RequiredPermission.BACKGROUND_UNRESTRICTED ||
+            (permission == RequiredPermission.ALL_FILES && sdkInt >= 33) ||
+            permission == RequiredPermission.OVERLAY
+}
+
+internal object CustomThemeAccentPolicy {
+    fun selectedAccent(photoColor: Int?, explicitAccent: Int?): Int? = explicitAccent ?: photoColor
+}
+
 internal enum class RequiredPermission { MICROPHONE, ALL_FILES, BACKGROUND_UNRESTRICTED, NOTIFICATIONS, OVERLAY }
 
 internal data class PermissionSnapshot(

@@ -22,7 +22,7 @@ import com.rvc.app.GlassPalette
 /** WindowManager bridge; drag deltas are applied as raw screen pixels until release. */
 internal class FloatingIslandHost(private val context: Context) {
     private val wm = context.getSystemService(WindowManager::class.java)
-    private val owner = IslandLifecycleHost()
+    private var owner: IslandLifecycleHost? = null
     private var view: ComposeView? = null
     private var params: WindowManager.LayoutParams? = null
     private var downX = 0
@@ -34,7 +34,8 @@ internal class FloatingIslandHost(private val context: Context) {
 
     fun show() {
         if (view != null || !Settings.canDrawOverlays(context)) return
-        owner.create()
+        val currentOwner = IslandLifecycleHost().apply { create() }
+        owner = currentOwner
         val lp = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
@@ -45,12 +46,18 @@ internal class FloatingIslandHost(private val context: Context) {
         }
         val compose = ComposeView(context).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setViewTreeLifecycleOwner(owner)
-            setViewTreeSavedStateRegistryOwner(owner)
-            setViewTreeViewModelStoreOwner(owner)
+            setViewTreeLifecycleOwner(currentOwner)
+            setViewTreeSavedStateRegistryOwner(currentOwner)
+            setViewTreeViewModelStoreOwner(currentOwner)
             setContent {
                 val expanded = IslandStateBus.snapshot.collectAsState().value.expanded
                 if (expanded) IslandConsole() else IslandCollapsedCapsule()
+            }
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                if (IslandStateBus.snapshot.value.expanded) {
+                    val maxX = (context.resources.displayMetrics.widthPixels - v.width).coerceAtLeast(0)
+                    if (lp.x > maxX) updatePosition(maxX, lp.y)
+                }
             }
             setOnTouchListener { _, e ->
                 if (IslandStateBus.snapshot.value.expanded) return@setOnTouchListener false
@@ -69,7 +76,14 @@ internal class FloatingIslandHost(private val context: Context) {
         wm.addView(compose, lp)
         view = compose; params=lp
     }
-    fun updatePosition(x: Int, y: Int) { val lp=params ?: return; lp.x=x; lp.y=y; view?.let { runCatching { wm.updateViewLayout(it, lp) } } }
+    fun updatePosition(x: Int, y: Int) {
+        val lp=params ?: return
+        val expanded = IslandStateBus.snapshot.value.expanded
+        val minPanelWidthPx = (264f * context.resources.displayMetrics.density).toInt()
+        val maxX = (context.resources.displayMetrics.widthPixels - if (expanded) maxOf(minPanelWidthPx, view?.width ?: 0) else (view?.width ?: 0)).coerceAtLeast(0)
+        lp.x=x.coerceIn(0,maxX); lp.y=y.coerceAtLeast(0)
+        view?.let { runCatching { wm.updateViewLayout(it, lp) } }
+    }
     private fun snapAndPersist(lp: WindowManager.LayoutParams) {
         val width=context.resources.displayMetrics.widthPixels
         val height=context.resources.displayMetrics.heightPixels
@@ -79,5 +93,10 @@ internal class FloatingIslandHost(private val context: Context) {
         view?.let { runCatching { wm.updateViewLayout(it,lp) } }
         prefs.edit().putFloat("x",lp.x.toFloat()/width.coerceAtLeast(1)).putFloat("y",lp.y.toFloat()/height.coerceAtLeast(1)).apply()
     }
-    fun hide() { val v=view ?: return; runCatching { v.disposeComposition(); wm.removeViewImmediate(v) }; view=null; params=null; owner.close() }
+    fun hide() {
+        val v=view ?: return
+        runCatching { v.disposeComposition(); wm.removeViewImmediate(v) }
+        view=null; params=null
+        owner?.close(); owner=null
+    }
 }

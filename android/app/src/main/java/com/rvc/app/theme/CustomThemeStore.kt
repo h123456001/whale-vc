@@ -33,7 +33,7 @@ class CustomThemeStore(private val context: Context) {
     fun overlay():Float=ThemeColorPolicies.clampOverlay(prefs.getFloat("overlay",ThemeColorPolicies.DEFAULT_OVERLAY))
     fun setBlur(value:Float){ val v=ThemeColorPolicies.clampBlur(value); prefs.edit().putFloat("blur",v).apply(); _blur.value=v }
     fun setOverlay(value:Float){ val v=ThemeColorPolicies.clampOverlay(value); prefs.edit().putFloat("overlay",v).apply(); _overlay.value=v }
-    fun clear(){ imageFile.delete(); prefs.edit().remove("photo_color").apply(); changed() }
+    fun clear(){ imageFile.delete(); prefs.edit().remove("photo_color").remove("accent").apply(); changed() }
     fun import(uri:Uri):Int? {
         val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,opts) } ?: return null
@@ -50,7 +50,7 @@ class CustomThemeStore(private val context: Context) {
             extracted
         } finally { bitmap.recycle() }
     }
-    fun accentColor():Int=prefs.getInt("accent",0xFFEC6A4A.toInt())
-    fun setAccent(color:Int){prefs.edit().putInt("accent",color).apply()}
+    fun accentColor():Int?=if(prefs.contains("accent")) prefs.getInt("accent",0) else null
+    fun setAccent(color:Int){prefs.edit().remove("photo_color").putInt("accent",color).apply(); changed()}
     fun photoColor():Int?=if(prefs.contains("photo_color")) prefs.getInt("photo_color",0) else null
 }

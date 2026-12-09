@@ -13,4 +13,5 @@ class CustomThemeTest {
  @Test fun blackWhiteContrastIsMaximum(){ assertTrue(ThemeColorPolicies.contrast(0xff000000.toInt(),0xffffffff.toInt())>20) }
  @Test fun ensuresMinimumTextContrast(){ val fg=ThemeColorPolicies.ensureReadable(0xff777777.toInt(),0xffffffff.toInt()); assertTrue(ThemeColorPolicies.contrast(fg,0xffffffff.toInt())>=4.5) }
  @Test fun readableColorIsPreserved(){ val white=0xffffffff.toInt(); assertEquals(white,ThemeColorPolicies.ensureReadable(white,0xff000000.toInt())) }
+ @Test fun explicitPresetAccentOverridesPhotoAccent(){ val photo=0xff336699.toInt(); val preset=0xffec6a4a.toInt(); assertEquals(preset,com.rvc.app.CustomThemeAccentPolicy.selectedAccent(photo,preset)); assertEquals(photo,com.rvc.app.CustomThemeAccentPolicy.selectedAccent(photo,null)) }
 }

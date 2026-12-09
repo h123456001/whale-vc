@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,7 +33,7 @@ import top.yukonga.miuix.kmp.basic.Text
 fun IslandConsole(onCommand: (IslandCommand) -> Unit = IslandStateBus::command) {
     val state by IslandStateBus.snapshot.collectAsState()
     val shape = RoundedCornerShape(28.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(GlassPalette.Surface.copy(alpha=.94f))
+    Column(Modifier.widthIn(min = 264.dp, max = 320.dp).clip(shape).background(GlassPalette.Surface.copy(alpha=.94f))
         .border(1.dp, GlassPalette.LineStrong, shape).padding(12.dp), verticalArrangement=Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
             val dot = when { state.bypass -> Color(0xFFFFA43A); state.engineRunning -> Color(0xFF58D68D); else -> GlassPalette.Ink3 }

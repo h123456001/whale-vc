@@ -51,7 +51,7 @@ class IslandOverlayService : Service() {
         const val EXTRA_ENABLED = "enabled"
         fun setEnabled(context: Context, enabled: Boolean) {
             if (!enabled) { context.stopService(Intent(context, IslandOverlayService::class.java)); return }
-            context.startService(Intent(context, IslandOverlayService::class.java).putExtra(EXTRA_ENABLED,true))
+            runCatching { context.startService(Intent(context, IslandOverlayService::class.java).putExtra(EXTRA_ENABLED,true)) }
         }
     }
 }

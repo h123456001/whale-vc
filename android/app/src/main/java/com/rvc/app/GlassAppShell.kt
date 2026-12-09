@@ -219,7 +219,10 @@ fun GlassAppShell(
         label = "role-accent",
     )
     GlassPalette.updateAccent(animatedAccent)
-    GlassPalette.setThemePrimary(androidx.compose.ui.graphics.Color(themeStore.photoColor() ?: themeStore.accentColor()))
+    val explicitAccent = themeStore.accentColor()
+    val activeThemeColor = com.rvc.app.CustomThemeAccentPolicy.selectedAccent(themeStore.photoColor(), explicitAccent)
+        ?: themeStore.photoColor() ?: 0xFFEC6A4A.toInt()
+    GlassPalette.setThemePrimary(androidx.compose.ui.graphics.Color(activeThemeColor))
     // slideIn/Out 的 offset lambda 单位是像素。直接返回 22 在 xxhdpi 上
     // 只有约 7dp，远小于网页的 22px 视觉位移。
     val pageSlidePx = with(LocalDensity.current) { 22.dp.roundToPx() }
@@ -264,6 +267,7 @@ fun GlassAppShell(
             val role = roles.firstOrNull { it.modelId == currentRoleId }
             IslandStateBus.update { it.copy(engineRunning = engineRunning, voiceName = role?.name ?: "待命", voiceRoles = roles.map { r -> r.modelId to r.name }) }
         }
+        if (themePhoto == null) {
         when (skin) {
             "eng" -> Box(Modifier.fillMaxSize()) {
                 EngGridBackdrop(modifier = Modifier.fillMaxSize())
@@ -276,6 +280,7 @@ fun GlassAppShell(
                 AuroraBackground(running = engineRunning, modifier = Modifier.fillMaxSize())
                 FrostGrain(modifier = Modifier.fillMaxSize())
             }
+        }
         }
 
         AnimatedContent(

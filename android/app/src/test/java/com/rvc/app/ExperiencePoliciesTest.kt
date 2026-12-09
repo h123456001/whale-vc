@@ -30,6 +30,14 @@ class ExperiencePoliciesTest {
         assertEquals(SmartImportKind.ZIP, SmartImportRoute.classify(null))
     }
 
+    @Test fun settingsRoundTripPolicyCoversAllSettingsPermissionFlows() {
+        assertTrue(PermissionSettingsPolicy.requiresResume(RequiredPermission.BACKGROUND_UNRESTRICTED, 35))
+        assertTrue(PermissionSettingsPolicy.requiresResume(RequiredPermission.ALL_FILES, 33))
+        assertFalse(PermissionSettingsPolicy.requiresResume(RequiredPermission.ALL_FILES, 32))
+        assertTrue(PermissionSettingsPolicy.requiresResume(RequiredPermission.OVERLAY, 29))
+        assertFalse(PermissionSettingsPolicy.requiresResume(RequiredPermission.MICROPHONE, 35))
+    }
+
     @Test fun permissionGateRequiresAllFiveAndReportsMissingCountAndNextItem() {
         val all = PermissionSnapshot.of(true, true, true, true, 35, true)
         assertTrue(all.allRequiredGranted()); assertEquals(0, all.missingCount()); assertNull(all.nextMissing())
