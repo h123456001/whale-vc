@@ -361,11 +361,7 @@ fun GlassRackScreen(
                 }
             }
         }
-        GlassEntrance(5) { Column(Modifier.fillMaxWidth().glassMaterialCard()) { AudioExperiencePanel(onApplyCalibration=vm::applyVoiceCalibration,canCalibrate=!halActive) } }
-        // ===== PR72 audio tools =====
-        GlassEntrance(5) {
-            Column(Modifier.fillMaxWidth().glassMaterialCard()) { AudioExperiencePanel() }
-        }
+        GlassEntrance(5) { Column(Modifier.fillMaxWidth().glassMaterialCard()) { AudioExperiencePanel(onApplyCalibration=vm::applyVoiceCalibration,canCalibrate=!halActive,vm=vm) } }
     }
 }
 

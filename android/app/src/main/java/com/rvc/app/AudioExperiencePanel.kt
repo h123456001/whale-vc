@@ -81,7 +81,7 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
     LaunchedEffect(vinyl){while(true){consumed=vinyl.consumedSamples;delay(100)}}
     Column(modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("音效板 / 语音包",fontSize=14.sp,color=GlassPalette.Ink)
-        Row(horizontalArrangement=Arrangement.spacedBy(3.dp)){for(i in 0..3)TextButton(text=if(i==selectedSlot)"槽位 ${i+1} · 选中" else "槽位 ${i+1}",onClick={selectedSlot=i;effectPicker.launch(arrayOf("audio/*"))})}
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(3.dp)){for(i in 0..3)TextButton(text=if(i==selectedSlot)"槽位 ${i+1} · 选中" else "槽位 ${i+1}",onClick={selectedSlot=i;effectPicker.launch(arrayOf("audio/*"))})}
         Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
             TextButton(text="叠加试播",onClick={library.play(selectedSlot,SoundboardMode.OVERLAY)})
             TextButton(text="压麦试播",onClick={library.play(selectedSlot,SoundboardMode.DUCK)})
