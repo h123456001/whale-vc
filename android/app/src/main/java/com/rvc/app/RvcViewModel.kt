@@ -511,11 +511,13 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                             _downloadState.value = (if (engineWasRunning) "变声运行中（导入不影响）· " else "") + stage
                         },
                         onFail = { message -> _importResult.value = message },
+                        preferredTier = if (_nativeTierSetting.value == "power_save") "b50" else "std",
+                        buildBothTiers = false,
                     ) ?: return@withContext null
                     val existingRole = RoleManager.resolveRoleDir(core.filesDir, converted.vid)
                     if (existingRole != null) {
                         runCatching {
-                            val staging = converted.generatorStd.parentFile
+                            val staging = converted.primaryGenerator.parentFile
                             if (staging != null && staging.name.startsWith(".pth-stage-") &&
                                 staging.canonicalFile.parentFile == RoleManager.rolesDir(core.filesDir).canonicalFile
                             ) staging.deleteRecursively()
@@ -527,7 +529,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     if (indexUri != null) {
                         _downloadProgress.value = 97
                         _downloadState.value = "正在关联可选索引…"
-                        val stagingDir = converted.generatorStd.parentFile
+                        val stagingDir = converted.primaryGenerator.parentFile
                         if (stagingDir == null || !stagingDir.name.startsWith(".pth-stage-")) {
                             throw IllegalStateException("该音色已存在，如需更新索引请先删除后重新导入")
                         }
@@ -535,7 +537,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                             .onSuccess { index = it }
                             .onFailure { warning = "索引未关联：${it.message ?: "格式不支持"}" }
                     }
-                    RoleManager.registerImportedRole(core.filesDir, converted.vid, converted.generatorStd, converted.generatorB50, index, converted.sr, converted.version)
+                    RoleManager.registerImportedRole(core.filesDir, converted.vid, converted.generatorStd, converted.generatorB50, index, converted.sr, converted.version, true)
                     _downloadProgress.value = 100
                     _downloadState.value = "导入完成"
                     converted.vid to warning
@@ -3366,6 +3368,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     /** 最近一次真实 RVC 推理块耗时，供总线/设置两页使用。 */
     private val _inferenceBlockMs = MutableStateFlow(0L)
     val inferenceBlockMs: StateFlow<Long> = _inferenceBlockMs.asStateFlow()
+    private val _lagP50Ms = MutableStateFlow(0L)
+    val lagP50Ms: StateFlow<Long> = _lagP50Ms.asStateFlow()
 
     /** 每块耗时明细（hub/f0/gen），用于确认 gen 是否走 HTP。 */
     private val _engineDetail = MutableStateFlow("—")
@@ -3438,7 +3442,9 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 _inputLevelRaw.value = levels.first
                 _inputLevel.value = levels.first
                 _outputLevel.value = levels.second
-                _inferenceBlockMs.value = AppAudioPreview.lastBlockMs
+                val latency = AppAudioPreview.nativeLatencyValues()
+                _inferenceBlockMs.value = latency.first
+                _lagP50Ms.value = latency.second
 
                 if (!AppAudioPreview.isRunning()) {
                     if (_halActive.value) {

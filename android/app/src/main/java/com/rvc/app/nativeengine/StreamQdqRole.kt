@@ -42,18 +42,21 @@ class StreamQdqRole private constructor(
     val version: Int,
     val embHint: Int,
     val indexBin: File?,
-    private val generatorStdName: String,
-    private val generatorB50Name: String,
+    private val generatorStdName: String?,
+    private val generatorB50Name: String?,
 ) {
     /** 生成器每帧输出采样数 = sr/100（32k→320，40k→400，48k→480）。 */
     val outUpp: Int get() = sr / 100
 
     fun generatorFor(tier: NativeEngineConfig.Tier): File {
-        val name = if (tier == NativeEngineConfig.Tier.POWER_SAVE) generatorB50Name else generatorStdName
-        val f = try { ArchivePathSafety.resolveContained(dir, ArchivePathSafety.validateRelativePath(name)) }
-        catch (t: Throwable) { throw StreamQdqRoleException("角色 $vid 的生成器路径非法：$name", t) }
-        if (!f.isFile || f.length() == 0L) throw StreamQdqRoleException("角色 $vid 缺 ${tier}档 生成器 $name")
-        return f
+        val requested = if (tier == NativeEngineConfig.Tier.POWER_SAVE) generatorB50Name else generatorStdName
+        val fallback = if (tier == NativeEngineConfig.Tier.POWER_SAVE) generatorStdName else generatorB50Name
+        for (name in listOfNotNull(requested, fallback).distinct()) {
+            val f = try { ArchivePathSafety.resolveContained(dir, ArchivePathSafety.validateRelativePath(name)) }
+            catch (t: Throwable) { throw StreamQdqRoleException("角色 $vid 的生成器路径非法：$name", t) }
+            if (f.isFile && f.length() > 0L) return f
+        }
+        throw StreamQdqRoleException("角色 $vid 缺 ${tier}档及回退档生成器")
     }
 
     companion object {
@@ -95,14 +98,12 @@ class StreamQdqRole private constructor(
                 else -> versionRaw.toString().removePrefix("v").toIntOrNull() ?: 0
             }
             if (version !in 1..2) throw StreamQdqRoleException("角色 $vid 的 rvc_version 非法：$versionRaw（须为 v1/v2 或 1/2）")
-            val stdName = manifest.optString("generator").ifBlank { defaultStdName(vid) }
-            val b50Name = manifest.optString("generator_b50").ifBlank { defaultB50Name(vid) }
-            val indexName = manifest.optString("index").ifBlank { defaultIndexName(vid) }
+            val stdName = manifest.optString("generator").takeIf { it.isNotBlank() }
+            val b50Name = manifest.optString("generator_b50").takeIf { it.isNotBlank() }
+            if (stdName == null && b50Name == null) throw StreamQdqRoleException("角色 $vid 未声明 generator 或 generator_b50")
             fun contained(name: String): File = try {
                 ArchivePathSafety.resolveContained(roleDir, ArchivePathSafety.validateRelativePath(name))
             } catch (t: Throwable) { throw StreamQdqRoleException("角色 $vid 的文件路径非法：$name", t) }
-            val stdFile = contained(stdName)
-            val b50File = contained(b50Name)
             val files = manifest.optJSONArray("files")
                 ?: throw StreamQdqRoleException("角色 $vid 的 manifest 缺 files[]（无法验签）")
             val seen = HashSet<String>()
@@ -119,10 +120,12 @@ class StreamQdqRole private constructor(
                 if (actual != sha) throw StreamQdqRoleException("角色 $vid 的 $name SHA-256 不符（manifest $sha，实测 $actual），文件可能损坏或被篡改")
                 seen += name
             }
-            for ((name, f) in listOf(stdName to stdFile, b50Name to b50File)) {
+            for (name in listOfNotNull(stdName, b50Name)) {
+                val f = contained(name)
                 if (!f.isFile || f.length() == 0L) throw StreamQdqRoleException("角色 $vid 缺生成器 $name")
                 if (name !in seen) throw StreamQdqRoleException("角色 $vid 的 $name 不在 manifest files[] 中（无法验签）")
             }
+            val indexName = manifest.optString("index").ifBlank { defaultIndexName(vid) }
             val indexBin = if (manifest.has("index")) contained(indexName).takeIf { it.isFile && it.length() > 0 }
                 ?: throw StreamQdqRoleException("角色 $vid 的 manifest 声明索引但文件缺失：$indexName")
             else null

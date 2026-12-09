@@ -24,6 +24,26 @@ object AudioMixBus {
         return LocalTrackStreamer(appContext.applicationContext).also { vinyl = it }
     }
     @Volatile var lagP50Ms: Long = 0L
+    @Volatile var gtcrnEnabled: Boolean = false
+    @Volatile private var gtcrnDenoiser: com.rvc.app.nativeengine.GtcrnDenoiser? = null
+    @Synchronized fun enableGtcrn(model: java.io.File) {
+        if (!com.rvc.app.nativeengine.GtcrnAssets.isVerified(model)) throw IllegalArgumentException("GTCRN 模型未通过 SHA-256 验签")
+        if (gtcrnDenoiser == null) gtcrnDenoiser = com.rvc.app.nativeengine.GtcrnDenoiser(model)
+        gtcrnEnabled = true
+    }
+    @Synchronized fun loadGtcrn(model: java.io.File) {
+        require(com.rvc.app.nativeengine.GtcrnAssets.isVerified(model)) { "GTCRN 模型未通过 SHA-256 验签" }
+        val replacement = com.rvc.app.nativeengine.GtcrnDenoiser(model)
+        gtcrnDenoiser?.close()
+        gtcrnDenoiser = replacement
+    }
+    fun processGtcrn(input: FloatArray, output: FloatArray, count: Int): Boolean =
+        gtcrnDenoiser?.process48k(input, output, count) == true
+    @Synchronized fun disableGtcrn() {
+        gtcrnEnabled = false
+        gtcrnDenoiser?.close()
+        gtcrnDenoiser = null
+    }
     @Synchronized fun loadVadModel(file: java.io.File) {
         val adapter=com.rvc.app.nativeengine.SileroVadOrtAdapter(file)
         vad.installPredictor(adapter::probability)

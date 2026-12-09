@@ -6,6 +6,11 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 共享件(shared.zip)下载器。
@@ -112,6 +117,34 @@ object SharedDownloader {
     internal fun acceptsFresh206(contentRange: String?): Boolean =
         contentRange.orEmpty().startsWith("bytes 0-")
 
+    internal data class ByteRange(val start: Long, val endInclusive: Long) { val length: Long get() = endInclusive - start + 1 }
+    internal data class ParsedContentRange(val start: Long, val endInclusive: Long, val total: Long)
+    internal const val RANGE_MIN_SIZE = 4L * 1024 * 1024
+
+    internal fun planRanges(size: Long, concurrency: Int): List<ByteRange> {
+        require(size > 0L)
+        val count = minOf(concurrency.coerceIn(2, 4).toLong(), size).toInt()
+        val base = size / count
+        val rem = size % count
+        var start = 0L
+        return List(count) { index ->
+            val length = base + if (index < rem) 1L else 0L
+            ByteRange(start, start + length - 1).also { start += length }
+        }
+    }
+
+    internal fun parseContentRange(value: String?): ParsedContentRange? {
+        val match = Regex("^bytes (\\d+)-(\\d+)/(\\d+)$", RegexOption.IGNORE_CASE).matchEntire(value?.trim().orEmpty()) ?: return null
+        val (a,b,c)=match.destructured
+        val start=a.toLongOrNull()?:return null; val end=b.toLongOrNull()?:return null; val total=c.toLongOrNull()?:return null
+        return if(start>=0 && end>=start && total>end) ParsedContentRange(start,end,total) else null
+    }
+
+    internal fun acceptsRangeResponse(code: Int, contentRange: String?, requestedStart: Long, requestedEnd: Long, expectedTotal: Long): Boolean {
+        val parsed=parseContentRange(contentRange) ?: return false
+        return code==206 && parsed.start==requestedStart && parsed.endInclusive==requestedEnd && parsed.total==expectedTotal
+    }
+
     /**
      * 【A1】续传绑定键：把「能否复用本地 .part」绑定到**规范源 URL + 期望大小 + 归一化 SHA-256**，
      * 而不是重定向后的瞬态 URL。
@@ -134,6 +167,14 @@ object SharedDownloader {
         val url = validateHttpsSource("source", canonicalSourceUrl)?.url
             ?: throw IllegalArgumentException("仅允许 HTTPS 镜像 URL")
         return "v1\n" + url + "\n" + expectedSize + "\n" + expectedSha256.lowercase()
+    }
+
+    internal fun shouldDiscardRangeState(savedBinding: String?, currentBinding: String): Boolean = savedBinding != currentBinding
+
+    internal fun clearStaleRangeState(savedBinding: String?, currentBinding: String, part: File, meta: File, segments: List<File>): Boolean {
+        if (!shouldDiscardRangeState(savedBinding, currentBinding)) return false
+        part.delete(); meta.delete(); segments.forEach { it.delete() }
+        return true
     }
 
     /**
@@ -268,13 +309,14 @@ object SharedDownloader {
         rawUrl: String,
         method: String,
         rangeStart: Long? = null,
+        rangeEnd: Long? = null,
     ): Pair<HttpURLConnection, String> {
         var current = validateHttpsSource("source", rawUrl)?.url ?: error("仅允许 HTTPS 镜像 URL")
         repeat(6) { hop ->
             val connection = openHttps(current)
             connection.requestMethod = method
             connection.setRequestProperty("Accept-Encoding", "identity")
-            if (rangeStart != null && rangeStart > 0) connection.setRequestProperty("Range", "bytes=$rangeStart-")
+            if (rangeStart != null) connection.setRequestProperty("Range", "bytes=$rangeStart-${rangeEnd ?: ""}")
             val status = connection.responseCode
             if (status !in 300..399) return connection to current
             val location = connection.getHeaderField("Location")
@@ -314,10 +356,12 @@ object SharedDownloader {
         expectedSha256: String,
         onProgress: (Long, Long?) -> Unit,
         parts: List<String> = emptyList(),
+        concurrency: Int = 4,
     ): Boolean {
         require(expectedSize in 1..MAX_DOWNLOAD_BYTES) { "catalog 文件大小无效" }
         require(expectedSha256.matches(Regex("[0-9a-fA-F]{64}"))) { "catalog SHA-256 无效" }
         if (parts.isNotEmpty()) return downloadParts(parts, dest, expectedSize, expectedSha256, onProgress)
+        if (concurrency > 1 && expectedSize >= RANGE_MIN_SIZE && tryDownloadRanges(source, dest, expectedSize, expectedSha256, onProgress, concurrency)) return true
         val part = File(dest.parentFile, dest.name + ".part")
         val meta = File(dest.parentFile, dest.name + ".part-source")
         val safe = validateHttpsSource(source.name, source.url) ?: return false
@@ -381,7 +425,9 @@ object SharedDownloader {
                 meta.delete()
                 return false
             }
-            return finalizePart(part, meta, dest, expectedSha256)
+            val finalized = finalizePart(part, meta, dest, expectedSha256)
+            if (finalized) cleanupRangeSegments(dest)
+            return finalized
         } catch (e: Exception) {
             if (e is DownloadSizeLimitException) {
                 part.delete()
@@ -391,6 +437,120 @@ object SharedDownloader {
             return false
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun cleanupRangeSegments(dest: File) {
+        for (index in 0 until 4) runCatching { File(dest.parentFile, dest.name + ".seg$index").delete() }
+    }
+
+    internal fun mergeRangeSegments(part: File, segments: List<File>, expectedSize: Long): Boolean {
+        require(expectedSize in 1..MAX_DOWNLOAD_BYTES)
+        part.parentFile?.mkdirs()
+        part.delete()
+        FileOutputStream(part, false).buffered(64 * 1024).use { output ->
+            val buffer = ByteArray(64 * 1024)
+            for (segment in segments) segment.inputStream().buffered(64 * 1024).use { input ->
+                while (true) { val n = input.read(buffer); if (n < 0) break; output.write(buffer, 0, n) }
+            }
+        }
+        if (part.length() != expectedSize) { part.delete(); return false }
+        return true
+    }
+
+    /** Try parallel byte ranges. Returning false means safely fall back to the legacy stream. */
+    private fun tryDownloadRanges(
+        source: Source,
+        dest: File,
+        expectedSize: Long,
+        expectedSha256: String,
+        onProgress: (Long, Long?) -> Unit,
+        concurrency: Int,
+    ): Boolean {
+        val safe = validateHttpsSource(source.name, source.url) ?: return false
+        val binding = resumeBindingKey(safe.url, expectedSize, expectedSha256)
+        val ranges = planRanges(expectedSize, concurrency)
+        val part = File(dest.parentFile, dest.name + ".part")
+        val meta = File(dest.parentFile, dest.name + ".part-source")
+        val segments = ranges.indices.map { File(dest.parentFile, dest.name + ".seg$it") }
+        dest.parentFile?.mkdirs()
+        var probe: HttpURLConnection? = null
+        try {
+            val opened = openFollowingHttpsRedirects(safe.url, "GET", 0L, 0L)
+            probe = opened.first
+            if (!acceptsRangeResponse(probe.responseCode, probe.getHeaderField("Content-Range"), 0L, 0L, expectedSize)) return false
+            probe.inputStream.use { it.read() }
+        } catch (e: Exception) {
+            Log.i(TAG, "Range not supported; use single-stream fallback: ${e.javaClass.simpleName}")
+            return false
+        } finally { probe?.disconnect() }
+
+        try {
+            val savedBinding = readResumeMetaBounded(meta)
+            if (clearStaleRangeState(savedBinding, binding, part, meta, segments)) {
+                // The old single-stream .part must never be appended after a failed Range probe.
+            } else if (part.length() == expectedSize) {
+                if (finishFromCompletePart(part, meta, dest, expectedSha256)) {
+                    cleanupRangeSegments(dest)
+                    return true
+                }
+                // A full-sized but hash-invalid range scratch file is not suitable for legacy resume.
+                part.delete(); meta.delete()
+            }
+            meta.writeText(binding)
+            val initial = ranges.indices.sumOf { index ->
+                val file = segments[index]; val length = ranges[index].length
+                if (file.length() < 0L || file.length() > length || (file.exists() && savedBinding != binding)) {
+                    file.delete(); 0L
+                } else file.length()
+            }
+            val completed = AtomicLong(initial)
+            onProgress(initial, expectedSize)
+            val pool = Executors.newFixedThreadPool(ranges.size)
+            val futures = ArrayList<Future<Boolean>>(ranges.size)
+            try {
+                for (index in ranges.indices) {
+                    val range = ranges[index]
+                    val segment = segments[index]
+                    futures += pool.submit(Callable {
+                        var local = segment.length().coerceIn(0L, range.length)
+                        if (local == range.length) return@Callable true
+                        var conn: HttpURLConnection? = null
+                        try {
+                            val start = range.start + local
+                            val response = openFollowingHttpsRedirects(safe.url, "GET", start, range.endInclusive)
+                            conn = response.first
+                            if (!acceptsRangeResponse(conn.responseCode, conn.getHeaderField("Content-Range"), start, range.endInclusive, expectedSize)) return@Callable false
+                            val previous = AtomicLong(local)
+                            FileOutputStream(segment, local > 0L).use { output ->
+                                conn.inputStream.use { input ->
+                                    local = copyResponseBounded(input, output, local, range.length) { bytes ->
+                                        val delta = bytes - previous.getAndSet(bytes)
+                                        if (delta > 0L) onProgress(completed.addAndGet(delta), expectedSize)
+                                    }
+                                }
+                            }
+                            local == range.length
+                        } finally { conn?.disconnect() }
+                    })
+                }
+                var successful = true
+                for (future in futures) if (!future.get()) successful = false
+                if (!successful) return false
+            } finally {
+                pool.shutdownNow()
+                pool.awaitTermination(2, TimeUnit.SECONDS)
+            }
+
+            if (!mergeRangeSegments(part, segments, expectedSize) || !sha256(part).equals(expectedSha256, ignoreCase = true)) {
+                part.delete(); meta.delete(); segments.forEach { it.delete() }; return false
+            }
+            val finalized = finalizePart(part, meta, dest, expectedSha256)
+            if (finalized) segments.forEach { it.delete() }
+            return finalized
+        } catch (e: Exception) {
+            Log.w(TAG, "Range transfer failed; safely fall back to single stream: $e")
+            return false
         }
     }
 
@@ -423,7 +583,9 @@ object SharedDownloader {
             if (copied != expectedSize || !sha256(part).equals(expectedSha256, ignoreCase = true)) {
                 part.delete(); meta.delete(); return false
             }
-            return finalizePart(part, meta, dest, expectedSha256)
+            val finalized = finalizePart(part, meta, dest, expectedSha256)
+            if (finalized) cleanupRangeSegments(dest)
+            return finalized
         } catch (e: Exception) {
             part.delete(); meta.delete()
             Log.e(TAG, "multipart download failed: $e")

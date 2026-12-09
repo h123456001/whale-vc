@@ -17,6 +17,46 @@ class RoleManagerStreamQdqTest {
         if (includeB50) File(dir, "${id}_stream_b50_qdq.onnx").writeBytes(byteArrayOf(4, 5, 6))
     }
 
+    @Test fun singleStdTierPublishesOnlyItsManifestEntryAndHash() {
+        val filesDir = tempDir("role-single-std")
+        try {
+            val stage = File(RoleManager.rolesDir(filesDir), ".pth-stage-fast").apply { mkdirs() }
+            val std = File(stage, "fast_stream_qdq.onnx").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            RoleManager.registerImportedRole(filesDir, "fast", std, null, null, 48000, "v2", true)
+            val dest = File(RoleManager.rolesDir(filesDir), "fast")
+            val manifest = JSONObject(File(dest, "manifest.json").readText())
+            assertEquals("fast_stream_qdq.onnx", manifest.getString("generator"))
+            assertFalse(manifest.has("generator_b50"))
+            assertEquals(1, manifest.getJSONArray("files").length())
+            assertTrue(ModelIntegrity.missing(dest).isEmpty())
+        } finally { filesDir.deleteRecursively() }
+    }
+
+    @Test fun singleB50TierPublishesOnlyItsManifestEntryAndHash() {
+        val filesDir = tempDir("role-single-b50")
+        try {
+            val stage = File(RoleManager.rolesDir(filesDir), ".pth-stage-fast").apply { mkdirs() }
+            val b50 = File(stage, "fast_stream_b50_qdq.onnx").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            RoleManager.registerImportedRole(filesDir, "fast", null, b50, null, 48000, "v2", true)
+            val dest = File(RoleManager.rolesDir(filesDir), "fast")
+            val manifest = JSONObject(File(dest, "manifest.json").readText())
+            assertFalse(manifest.has("generator"))
+            assertEquals("fast_stream_b50_qdq.onnx", manifest.getString("generator_b50"))
+            assertEquals(1, manifest.getJSONArray("files").length())
+        } finally { filesDir.deleteRecursively() }
+    }
+
+    @Test fun singleTierRegistrationRejectsNoGenerators() {
+        val filesDir = tempDir("role-zero-tier")
+        try {
+            val roles = RoleManager.rolesDir(filesDir)
+            assertThrows(IllegalArgumentException::class.java) {
+                RoleManager.registerImportedRole(filesDir, "empty", null, null, null, 48000, "v2", true)
+            }
+            assertFalse(File(roles, "empty").exists())
+        } finally { filesDir.deleteRecursively() }
+    }
+
     @Test fun importedRolePublishesManifestWithHashesAndMovesStage() {
         val filesDir = tempDir("role-import")
         try {
@@ -69,7 +109,7 @@ class RoleManagerStreamQdqTest {
             File(ready, "voice").writeText("mira")
             File(ready, "mira_stream_qdq.onnx").writeBytes(byteArrayOf(1))
             File(ready, "mira_stream_b50_qdq.onnx").writeBytes(byteArrayOf(2))
-            File(ready, "manifest.json").writeText(JSONObject().put("model_id", "mira").toString())
+            File(ready, "manifest.json").writeText(JSONObject().put("model_id", "mira").put("generator", "mira_stream_qdq.onnx").put("generator_b50", "mira_stream_b50_qdq.onnx").toString())
             PthInstall.recover(roles)
             assertFalse(stale.exists())
             assertFalse(ready.exists())

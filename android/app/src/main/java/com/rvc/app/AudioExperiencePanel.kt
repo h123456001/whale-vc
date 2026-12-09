@@ -50,6 +50,9 @@ import top.yukonga.miuix.kmp.basic.TextButton
 fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAutoCalibrator.Plan)->Unit={},canCalibrate:Boolean=true,vm:RvcViewModel?=null) {
     val context=LocalContext.current
     val f0Backend = vm?.f0BackendSetting?.collectAsStateWithLifecycle()?.value ?: "rmvpe"
+    val roles = vm?.roles?.collectAsStateWithLifecycle()?.value.orEmpty()
+    val currentRoleId = vm?.currentRoleId?.collectAsStateWithLifecycle()?.value
+    val currentRoleDir = roles.firstOrNull { it.modelId == currentRoleId }?.dir
     val scope=rememberCoroutineScope()
     val library=remember(context){SoundboardLibrary(context,AudioMixBus.soundboard)}
     val vinyl=remember(context){AudioMixBus.ensureVinyl(context.applicationContext)}
@@ -62,12 +65,20 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
     var vadEnabled by remember{mutableStateOf(AudioMixBus.vad.enabled)}
     var ambientPct by remember{mutableFloatStateOf(AudioMixBus.ambient.percent)}
     var targetCenterHz by remember{mutableIntStateOf(210)}
+    var roleProfile by remember(currentRoleDir){mutableStateOf(currentRoleDir?.let { com.rvc.app.RoleReferenceProfiler.read(it) })}
     var calibrationPlans by remember{mutableStateOf<List<VoiceAutoCalibrator.Plan>>(emptyList())}
     var calibrationStatus by remember{mutableStateOf("念一段 3 秒语音，自动生成三套声纹参数")}
     var externalTrack by remember{mutableStateOf<com.rvc.app.vinyl.VinylMediaBridge.SystemTrack?>(null)}
     val albumArt = remember(externalTrack?.albumArtBytes) { externalTrack?.albumArtBytes?.let { android.graphics.BitmapFactory.decodeByteArray(it,0,it.size)?.asImageBitmap() } }
+    LaunchedEffect(roleProfile?.updatedAt) {
+        roleProfile?.refF0Hz?.takeIf { it in 70f..500f }?.let { targetCenterHz=kotlin.math.round(it).toInt() }
+    }
     val mediaBridge=remember(context){com.rvc.app.vinyl.VinylMediaBridge(context)}
     val vadModel=remember(context){com.rvc.app.nativeengine.NativeModelStore().resolveSileroVad(context.filesDir)}
+    var gtcrnFile by remember(context){mutableStateOf(com.rvc.app.nativeengine.NativeModelStore().resolveGtcrn(context.filesDir))}
+    var gtcrnEnabled by remember{mutableStateOf(AudioMixBus.gtcrnEnabled)}
+    var gtcrnBusy by remember{mutableStateOf(false)}
+    var gtcrnProgress by remember{mutableIntStateOf(0)}
     val effectPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){runCatching{context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)};scope.launch(Dispatchers.IO){runCatching{library.import(selectedSlot,uri)}}}
     }
@@ -77,6 +88,17 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
             val name=runCatching{context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->if(c.moveToFirst())c.getString(0) else null}}.getOrNull() ?: "本地伴奏"
             kotlinx.coroutines.withContext(Dispatchers.Main){localTrackTitle=name;AudioMixBus.vinylTitle=name}
         }}
+    }
+    val referencePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null){
+            runCatching{context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+            val roleDir=currentRoleDir
+            if(roleDir==null) calibrationStatus="请先选择一个角色，再提取参考声纹"
+            else scope.launch(Dispatchers.IO){
+                val result=runCatching{com.rvc.app.RoleReferenceProfiler.analyzeAndSave(context,uri,context.filesDir,roleDir,uri.lastPathSegment?:"参考素材")}
+                kotlinx.coroutines.withContext(Dispatchers.Main){result.onSuccess{profile->roleProfile=profile;profile.refF0Hz.takeIf{it in 70f..500f}?.let{targetCenterHz=kotlin.math.round(it).toInt()};calibrationStatus="角色档案 ${"%.0f".format(profile.refF0Hz)} Hz 已保存"}.onFailure{calibrationStatus="角色档案提取失败：${it.message?:it.javaClass.simpleName}"}}
+            }
+        }
     }
     LaunchedEffect(vinyl){while(true){consumed=vinyl.consumedSamples;delay(100)}}
     Column(modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
@@ -101,7 +123,38 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
                 if(enabled && vadModel!=null) scope.launch(Dispatchers.IO){ runCatching{ AudioMixBus.loadVadModel(vadModel) } }
             })
         }
+        Text("GTCRN AI 降噪（实验功能）",fontSize=14.sp,color=GlassPalette.Ink)
+        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            Text(if(gtcrnFile!=null) "GTCRN 模型已验签就绪 · 523 KB" else "按需下载模型 · APK 不包含权重",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
+            GlassSwitch(on=gtcrnEnabled,onChange={enabled->
+                if(!enabled){gtcrnEnabled=false;AudioMixBus.gtcrnEnabled=false}
+                else {
+                    val model=gtcrnFile
+                    if(model==null){calibrationStatus="请先下载并校验 GTCRN 模型"}
+                    else scope.launch(Dispatchers.IO){
+                        runCatching{AudioMixBus.enableGtcrn(model)}.onSuccess{kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnEnabled=true}}
+                            .onFailure{kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnEnabled=false;calibrationStatus="GTCRN 启用失败：${it.message?:"推理初始化错误"}"}}
+                    }
+                }
+            })
+        }
+        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            Text(if(gtcrnBusy) "GTCRN 下载 $gtcrnProgress%" else "可选权重 · SHA-256 强校验",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
+            TextButton(text=if(gtcrnFile!=null)"模型就绪" else "下载 GTCRN (523 KB)",onClick={
+                if(!gtcrnBusy && gtcrnFile==null){gtcrnBusy=true;scope.launch(Dispatchers.IO){
+                    val file=com.rvc.app.nativeengine.GtcrnAssets.download(context.filesDir){done,total->
+                        if(total!=null&&total>0)scope.launch(Dispatchers.Main){gtcrnProgress=(done*100/total).toInt().coerceIn(0,100)}
+                    }
+                    kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnFile=file;gtcrnBusy=false;gtcrnProgress=if(file!=null)100 else 0;if(file==null)calibrationStatus="GTCRN 下载/验签失败"}
+                }}
+            })
+        }
+        Text("GTCRN 使用 16kHz 模型；高频直通并保留抗混叠滤波。推理失败自动回到原始音频。",fontSize=10.sp,color=GlassPalette.Ink2)
         Text("一键声纹自标定 · 目标音域 ${targetCenterHz}Hz",fontSize=14.sp,color=GlassPalette.Ink)
+        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+            Text(roleProfile?.let { "角色档案 ${"%.0f".format(it.refF0Hz)}Hz · ${it.sourceLabel}" } ?: "无参考角色档案",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f),maxLines=1)
+            TextButton(text=if(currentRoleDir!=null)"提取参考视频/音频（5–10s）" else "先选择角色",onClick={if(currentRoleDir!=null)referencePicker.launch(arrayOf("audio/*","video/*"))})
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
             listOf("萝莉" to 245,"女声" to 210,"少年" to 160,"磁性男" to 115).forEach { (label,hz)->
                 TextButton(text=if(targetCenterHz==hz)"$label ${hz}Hz · 选中" else "$label ${hz}Hz",onClick={targetCenterHz=hz})

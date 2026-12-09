@@ -43,16 +43,16 @@ object ModelIntegrity {
     fun missing(dir: File): List<String> {
         val manifest = readRuntime(dir)
         if (manifest?.optString("runtime") == "stream-qdq") {
-            val vid = manifest.optString("model_id")
-            val std = manifest.optString("generator").ifEmpty { "${vid}_stream_qdq.onnx" }
-            val b50 = manifest.optString("generator_b50").ifEmpty { "${vid}_stream_b50_qdq.onnx" }
+            val generators = listOf("generator" to "标准档模型", "generator_b50" to "省电档模型").mapNotNull { (key,label) ->
+                manifest.optString(key).takeIf { it.isNotBlank() }?.let { label to it }
+            }
             fun nonEmpty(relative: String): Boolean = runCatching {
                 val f = ArchivePathSafety.resolveContained(dir, ArchivePathSafety.validateRelativePath(relative))
                 f.isFile && f.length() > 0
             }.getOrDefault(false)
             return buildList {
-                if (!nonEmpty(std)) add("标准档模型")
-                if (!nonEmpty(b50)) add("省电档模型")
+                if (generators.isEmpty()) add("stream-qdq 生成器清单")
+                generators.forEach { (label,path) -> if (!nonEmpty(path)) add(label) }
                 manifest.optString("index").takeIf { it.isNotBlank() }?.let {
                     if (!nonEmpty(it)) add("索引文件")
                 }
@@ -632,6 +632,7 @@ object RoleManager {
 
     fun isStreamQdqRole(dir: File): Boolean = ModelIntegrity.isStreamQdqRole(dir)
 
+    /** Backward-compatible dual-tier registration entry point. */
     fun registerImportedRole(
         filesDir: File,
         vid: String,
@@ -640,17 +641,29 @@ object RoleManager {
         indexBin: File?,
         sr: Int,
         version: String,
+    ): String = registerImportedRole(filesDir, vid, generatorStd as File?, generatorB50 as File?, indexBin, sr, version, true)
+
+    /** Registration supporting a single available tier; old seven-argument callers remain intact. */
+    fun registerImportedRole(
+        filesDir: File,
+        vid: String,
+        generatorStd: File?,
+        generatorB50: File?,
+        indexBin: File?,
+        sr: Int,
+        version: String,
+        allowSingleTier: Boolean,
     ): String = synchronized(recoveryLock) {
         ArchivePathSafety.validateModelId(vid)
+        val generators = listOfNotNull(generatorStd, generatorB50)
+        require(generators.isNotEmpty() && (!allowSingleTier && generators.size == 2 || allowSingleTier)) { "至少需要一个生成器档位" }
         val root = rolesDir(filesDir).canonicalFile
         val dest = ArchivePathSafety.resolveContained(root, vid)
         if (isValidInstalledRole(dest, vid) && isStreamQdqRole(dest)) return@synchronized vid
-        val staging = generatorStd.parentFile ?: throw IllegalArgumentException("标准档文件无父目录：${generatorStd.name}")
+        val staging = generators.first().parentFile ?: throw IllegalArgumentException("生成器文件无父目录：${generators.first().name}")
         require(staging.canonicalFile.parentFile == root) { "暂存目录必须直接位于 roles 目录内" }
         require(staging.name.startsWith(".pth-stage-")) { "暂存目录名无效：${staging.name}" }
-        require(generatorB50.parentFile?.canonicalFile == staging.canonicalFile) { "省电档与标准档不在同一暂存目录" }
-        require(generatorStd.isFile && generatorStd.length() > 0) { "缺少已转换的标准档模型 ${generatorStd.name}" }
-        require(generatorB50.isFile && generatorB50.length() > 0) { "缺少已转换的省电档模型 ${generatorB50.name}" }
+        require(generators.all { it.parentFile?.canonicalFile == staging.canonicalFile && it.isFile && it.length() > 0 }) { "生成器文件无效或不在同一暂存目录" }
         val stagedIndex = when {
             indexBin == null -> null
             indexBin.parentFile?.canonicalFile == staging.canonicalFile -> indexBin
@@ -663,12 +676,13 @@ object RoleManager {
             }
         }
         try {
-            val files = listOf(generatorStd, generatorB50) + listOfNotNull(stagedIndex)
+            val files = generators + listOfNotNull(stagedIndex)
             val manifest = JSONObject().apply {
                 put("model_id", vid); put("name", vid); put("author", "第三方（端上直导）")
                 put("license", "第三方模型，使用前请确认授权"); put("runtime", "stream-qdq")
-                put("rvc_version", version); put("sr", sr); put("generator", generatorStd.name)
-                put("generator_b50", generatorB50.name)
+                put("rvc_version", version); put("sr", sr)
+                generatorStd?.let { put("generator", it.name) }
+                generatorB50?.let { put("generator_b50", it.name) }
                 if (stagedIndex != null) put("index", stagedIndex.name)
                 put("files", org.json.JSONArray().apply {
                     for (f in files) put(JSONObject().apply {

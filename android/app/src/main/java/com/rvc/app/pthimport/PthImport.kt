@@ -245,6 +245,23 @@ object PthImport {
         fun onWeight(name: String, data: FloatArray, dims: List<Int>)
     }
 
+    /** Reusable chunk scan avoids one ART/JNI FloatBuffer access per activation. */
+    fun minMax(buffer: java.nio.FloatBuffer, scratch: FloatArray = FloatArray(8192)): Pair<Float, Float> {
+        require(scratch.isNotEmpty())
+        var lo = Float.POSITIVE_INFINITY
+        var hi = Float.NEGATIVE_INFINITY
+        while (buffer.hasRemaining()) {
+            val n = minOf(buffer.remaining(), scratch.size)
+            buffer.get(scratch, 0, n)
+            for (i in 0 until n) {
+                val x = scratch[i]
+                if (x < lo) lo = x
+                if (x > hi) hi = x
+            }
+        }
+        return if (lo.isFinite() && hi.isFinite()) lo to hi else 0f to 0f
+    }
+
     fun weightsToSink(p: Pth, plan: Plan, sink: WeightSink) {
         val ws = p.weight
         fun tensorOf(k: String): Tensor = ws[k] ?: throw IllegalArgumentException("模型缺少 $k，结构和模板不一致")
@@ -459,13 +476,23 @@ object PthImport {
         val biasRows: List<PlanRow> = plan.rows.filter { it.kind == 'B' }
         val biasByName: Map<String, PlanRow> = biasRows.associateBy { it.name }
         val actNames: List<String> = plan.rows.filter { it.kind == 'A' }.map { it.name }
+        val cachedWeights: List<Triple<String, FloatArray, List<Int>>>? = if (Runtime.getRuntime().maxMemory() >= 384L * 1024 * 1024) {
+            val cache = ArrayList<Triple<String, FloatArray, List<Int>>>()
+            weights { name, data, dims -> cache += Triple(name, data.copyOf(), dims.toList()) }
+            cache
+        } else null
+        fun visitWeights(sink: WeightSink) {
+            val cache = cachedWeights
+            if (cache == null) weights(sink) else cache.forEach { (name, data, dims) -> sink.onWeight(name, data, dims) }
+        }
         progress("拼装 fp32", 0f)
         tmp.outputStream().buffered(1 shl 20).use { o ->
             o.write(tplF32.readBytes())
-            weights { name, data, d -> o.write(initMsg(name, FLOAT, d, f32(data))) }
+            visitWeights { name, data, d -> o.write(initMsg(name, FLOAT, d, f32(data))) }
             for (a in actNames) o.write(outputMsg(a))
         }
         val mn = HashMap<String, Float>(); val mx = HashMap<String, Float>()
+        val activationScratch = FloatArray(8192)
         OrtSession.SessionOptions().use { so ->
             so.setIntraOpNumThreads(threads)
             env.createSession(tmp.absolutePath, so).use { s ->
@@ -480,9 +507,7 @@ object PthImport {
                     try {
                         s.run(ins, want).use { r ->
                             for ((name, v) in r) {
-                                val fb = (v as OnnxTensor).floatBuffer
-                                var lo = Float.POSITIVE_INFINITY; var hi = Float.NEGATIVE_INFINITY
-                                while (fb.hasRemaining()) { val x = fb.get(); if (x < lo) lo = x; if (x > hi) hi = x }
+                                val (lo, hi) = minMax((v as OnnxTensor).floatBuffer, activationScratch)
                                 mn[name] = minOf(mn[name] ?: lo, lo); mx[name] = maxOf(mx[name] ?: hi, hi)
                             }
                         }
@@ -504,7 +529,7 @@ object PthImport {
                 o.write(initMsg(a + "_scale", FLOAT, emptyList(), f32(floatArrayOf(sc))))
                 o.write(initMsg(a + "_zero_point", UINT8, emptyList(), byteArrayOf(zp.toByte())))
             }
-            weights { name, data, d ->
+            visitWeights { name, data, d ->
                 if (name in f32Names) o.write(initMsg(name, FLOAT, d, f32(data)))
                 if (name in wAxis) {
                     val axis = wAxis.getValue(name)

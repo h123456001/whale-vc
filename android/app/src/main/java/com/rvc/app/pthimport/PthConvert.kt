@@ -24,10 +24,13 @@ data class PthImportResult(
     val vid: String,
     val sr: Int,
     val version: String,
-    val generatorStd: File,
-    val generatorB50: File,
+    val generatorStd: File?,
+    val generatorB50: File?,
     val indexBin: File?,
-)
+) {
+    init { require(generatorStd != null || generatorB50 != null) { "至少要有一个生成器档位" } }
+    val primaryGenerator: File get() = generatorStd ?: generatorB50!!
+}
 
 object PthConvert {
     fun checkAdmissible(info: PthImport.Info): String? {
@@ -43,14 +46,17 @@ object PthConvert {
         displayName: String,
         progress: (String, Int) -> Unit,
         onFail: (String) -> Unit,
+        preferredTier: String = "std",
+        buildBothTiers: Boolean = false,
     ): PthImportResult? {
+        require(preferredTier == "std" || preferredTier == "b50") { "preferredTier 必须为 std 或 b50" }
         val appCtx = ctx.applicationContext
         return PthInstall.convertOnce(uri.toString(), displayName) {
             val work = Files.createTempDirectory(appCtx.cacheDir.toPath(), "pthimport-").toFile()
             var staged: File? = null
             var result: PthImportResult? = null
             try {
-                result = convert(appCtx, uri, displayName, work, progress, onFail) { staged = it }
+                result = convert(appCtx, uri, displayName, work, progress, onFail, preferredTier, buildBothTiers) { staged = it }
             } catch (_: ImportFailed) {
                 result = null
             } catch (e: Exception) {
@@ -71,6 +77,8 @@ object PthConvert {
         work: File,
         progress: (String, Int) -> Unit,
         onFail: (String) -> Unit,
+        preferredTier: String,
+        buildBothTiers: Boolean,
         onStaged: (File) -> Unit,
     ): PthImportResult? {
         fun fail(reason: String): Nothing {
@@ -93,7 +101,8 @@ object PthConvert {
             progress("正在准备转换模板…", 10)
             val kit = PthTemplateKit.extractNeeded(ctx, base, File(work, "kit"))
                 ?: fail("模板缺失：$base（请确认 assets/pthkit.zip 完整）")
-            PthImport.estimatePeak(inPth, kit.plan("std").readText())?.let { estimate ->
+            val peakTier = if (buildBothTiers) "std" else preferredTier
+            PthImport.estimatePeak(inPth, kit.plan(peakTier).readText())?.let { estimate ->
                 val budget = Runtime.getRuntime().maxMemory() * 3 / 4
                 if (estimate > budget) {
                     fail("模型过大，当前设备内存不足，请在电脑上转换（预估峰值 ${estimate / 1024 / 1024} MB，上限 ${budget / 1024 / 1024} MB）")
@@ -108,12 +117,15 @@ object PthConvert {
             require(staged.mkdirs()) { "无法创建导入暂存目录" }
             onStaged(staged)
             val env = OrtEnvironment.getEnvironment()
-            val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+            val threads = (Runtime.getRuntime().availableProcessors() * 3 / 4).coerceIn(2, 6)
             val outputs = LinkedHashMap<String, File>()
-            for ((tierIndex, tierAndSuffix) in listOf("std" to PthInstall.suffixes[0], "b50" to PthInstall.suffixes[1]).withIndex()) {
+            val tiers = PthTierPolicy.selected(preferredTier, buildBothTiers).map { tier ->
+                tier to PthInstall.suffixes[if (tier == "std") 0 else 1]
+            }
+            for ((tierIndex, tierAndSuffix) in tiers.withIndex()) {
                 val (tier, suffix) = tierAndSuffix
                 val tierName = if (tier == "std") "标准档" else "省电档"
-                val buildLabel = if (tier == "std") "正在生成双档音色 (1/2 标准档)" else "正在生成双档音色 (2/2 省电档)"
+                val buildLabel = if (buildBothTiers) "正在生成双档音色 (${tierIndex + 1}/2 $tierName)" else "正在生成${tierName}音色"
                 progress("$buildLabel：准备中", if (tierIndex == 0) 12 else 58)
                 val plan = PthImport.parsePlan(kit.plan(tier).readText())
                 val tmp = File(work, "tmp_f32.onnx")
@@ -122,10 +134,10 @@ object PthConvert {
                     env, plan, { sink -> PthImport.weightsToSink(pth, plan, sink) },
                     kit.tplF32(tier), kit.tplQdq(tier), cal, emb, tmp, out, threads,
                 ) { stage, fraction ->
-                    progress("$buildLabel：$stage", PthImportProgress.tierPercent(tierIndex, fraction))
+                    progress("$buildLabel：$stage", if (buildBothTiers) PthImportProgress.tierPercent(tierIndex, fraction) else PthTierPolicy.singleTierPercent(fraction))
                 }
                 if (!out.isFile || out.length() <= 0) fail("转换产物为空（$tierName），请重试")
-                val validationPct = if (tier == "std") 55 else 95
+                val validationPct = if (!buildBothTiers) 97 else if (tier == "std") 55 else 95
                 progress("$buildLabel：干跑校验", validationPct)
                 ModelCheck.dryRunQdq(env, out, emb)?.let { problem ->
                     fail("转换产物校验失败（$tierName）：$problem")
@@ -138,8 +150,8 @@ object PthConvert {
                 vid = vid,
                 sr = info.sr,
                 version = info.version,
-                generatorStd = outputs.getValue("std"),
-                generatorB50 = outputs.getValue("b50"),
+                generatorStd = outputs["std"],
+                generatorB50 = outputs["b50"],
                 indexBin = null,
             )
         }

@@ -260,6 +260,7 @@ class NativeRvcEngine(
     @Volatile var lastSynMs = 0L; private set
     @Volatile var lastLagMs = 0L; private set
     @Volatile var lagP50Ms = 0L; private set
+    @Volatile var inferenceBlockMs = 0L; private set
     private val lagMedianScratch = LongArray(30)
     @Volatile var dropped = 0L; private set
     @Volatile var gated = 0L; private set
@@ -333,6 +334,7 @@ class NativeRvcEngine(
 
     @Synchronized
     private fun record(feat: Long, syn: Long, lag: Long, blockMs: Int, work: Long) {
+        inferenceBlockMs = work.coerceAtLeast(0L)
         wWork.addLast(work); wFeat.addLast(feat); wSyn.addLast(syn); wLag.addLast(lag)
         while (wLag.size > 30) { wWork.removeFirst(); wFeat.removeFirst(); wSyn.removeFirst(); wLag.removeFirst() }
         var medianCount = 0
