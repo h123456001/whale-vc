@@ -1,0 +1,56 @@
+/*
+ * Copyright (C) 2026 WhaleVC contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+package com.rvc.app.theme
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.net.Uri
+import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.max
+
+/** Photo theme storage: bounded decode, JPEG-85 private file and persisted visual controls. */
+class CustomThemeStore(private val context: Context) {
+    companion object {
+        private val _changes = MutableStateFlow(0L)
+        val changes = _changes.asStateFlow()
+        private val _blur = MutableStateFlow(8f)
+        val blurDp = _blur.asStateFlow()
+        private val _overlay = MutableStateFlow(ThemeColorPolicies.DEFAULT_OVERLAY)
+        val overlayAlpha = _overlay.asStateFlow()
+        private fun changed() { _changes.value++ }
+    }
+    private val prefs=context.getSharedPreferences("custom_theme",0)
+    init { _blur.value=ThemeColorPolicies.clampBlur(prefs.getFloat("blur",8f)); _overlay.value=ThemeColorPolicies.clampOverlay(prefs.getFloat("overlay",ThemeColorPolicies.DEFAULT_OVERLAY)) }
+    private val imageFile=File(context.filesDir,"backgrounds/bg_image")
+    fun image():File?=imageFile.takeIf { it.isFile }
+    fun blur():Float=ThemeColorPolicies.clampBlur(prefs.getFloat("blur",8f))
+    fun overlay():Float=ThemeColorPolicies.clampOverlay(prefs.getFloat("overlay",ThemeColorPolicies.DEFAULT_OVERLAY))
+    fun setBlur(value:Float){ val v=ThemeColorPolicies.clampBlur(value); prefs.edit().putFloat("blur",v).apply(); _blur.value=v }
+    fun setOverlay(value:Float){ val v=ThemeColorPolicies.clampOverlay(value); prefs.edit().putFloat("overlay",v).apply(); _overlay.value=v }
+    fun clear(){ imageFile.delete(); prefs.edit().remove("photo_color").apply(); changed() }
+    fun import(uri:Uri):Int? {
+        val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,opts) } ?: return null
+        var sample=1; while(max(opts.outWidth,opts.outHeight)/sample>1080) sample*=2
+        val bitmap=context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply { inSampleSize=sample; inPreferredConfig=Bitmap.Config.RGB_565 }) } ?: return null
+        return try {
+            imageFile.parentFile?.mkdirs()
+            FileOutputStream(imageFile).use { bitmap.compress(Bitmap.CompressFormat.JPEG,85,it) }
+            val pixels=IntArray(256*256); val w=bitmap.width; val h=bitmap.height
+            for(i in pixels.indices){ val x=(i%256)*w/256; val y=(i/256)*h/256; pixels[i]=bitmap.getPixel(x.coerceAtMost(w-1),y.coerceAtMost(h-1)) }
+            val extracted=ThemeColorPolicies.medianCut(pixels,5).firstOrNull()
+            if (extracted != null) prefs.edit().putInt("photo_color",extracted).apply()
+            changed()
+            extracted
+        } finally { bitmap.recycle() }
+    }
+    fun accentColor():Int=prefs.getInt("accent",0xFFEC6A4A.toInt())
+    fun setAccent(color:Int){prefs.edit().putInt("accent",color).apply()}
+    fun photoColor():Int?=if(prefs.contains("photo_color")) prefs.getInt("photo_color",0) else null
+}

@@ -21,7 +21,15 @@
 | models/df3r_T18_emb.onnx | Rikorose/DeepFilterNet | MIT | Copyright (c) 2021 Hendrik Schröter |
 | periphery/* | RVC-Project/Retrieval-based-Voice-Conversion-WebUI | MIT | Copyright (c) 2023 liujing04, 源文雨, Ftps |
 
-## 不随本仓库分发的组件
+## v0.8.0 UI implementation references
+
+The WhaleVC liquid-glass navigation, floating island and related UI are newly implemented in Jetpack Compose and do not bundle third-party binaries or copied source files. Their interaction and visual ideas were reviewed against:
+
+- **SukiSU-Nova** (https://github.com/SukiSU-Nova/SukiSU-Nova, GPL-3.0): attribution for spring-driven floating navigation and liquid-glass interaction concepts; no source code is redistributed here.
+- **AndroidLiquidGlass** (https://github.com/Kyant0/AndroidLiquidGlass, Apache-2.0): attribution for AGSL glass/refraction visual concepts; no source code is redistributed here.
+
+The implementation remains on existing Compose Foundation / platform APIs and adds no Material3 or heavyweight UI dependency.
+
 
 以下组件**不包含在本仓库/APK/catalog 中**,仅供用户本地自行处理时知悉:
 
