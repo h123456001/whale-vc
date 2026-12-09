@@ -299,20 +299,20 @@ fun GlassSettingsScreen(
                         color = if (nativePerf != null) GlassPalette.Ok else GlassPalette.Ink3,
                     )
                 }
-                NativeBaseModelRow(
-                    kind = NativeBaseModels.Kind.FCPE,
-                    ready = baseModelStatus.fcpeReady,
-                    downloading = downloading,
-                    onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.FCPE) },
-                    onImport = { importingBaseModelKind = NativeBaseModels.Kind.FCPE; baseModelPicker.launch(arrayOf("*/*")) },
-                )
-                if (!downloading && !importResult.isNullOrBlank()) {
-                    Text(importResult!!, fontSize = 11.sp, color = GlassPalette.Ink3)
-                }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
-                Text("QNN NPU 组件", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
-                Text(qnnStatus, fontSize = 11.5.sp, color = GlassPalette.Ink3)
-                if (qnnBusy) {
+                    NativeBaseModelRow(
+                        kind = NativeBaseModels.Kind.FCPE,
+                        ready = baseModelStatus.fcpeReady,
+                        downloading = downloading,
+                        onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.FCPE) },
+                        onImport = { importingBaseModelKind = NativeBaseModels.Kind.FCPE; baseModelPicker.launch(arrayOf("*/*")) },
+                    )
+                    if (!downloading && !importResult.isNullOrBlank()) {
+                        Text(importResult!!, fontSize = 11.sp, color = GlassPalette.Ink3)
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(GlassPalette.Line))
+                    Text("QNN NPU 组件", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(600))
+                    Text(qnnStatus, fontSize = 11.5.sp, color = GlassPalette.Ink3)
+                    if (qnnBusy) {
                     LinearProgressIndicator(
                         progress = qnnProgress / 100f,
                         modifier = Modifier.fillMaxWidth(),
