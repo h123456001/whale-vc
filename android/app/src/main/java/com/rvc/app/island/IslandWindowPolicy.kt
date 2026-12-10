@@ -30,7 +30,13 @@ object IslandWindowPolicy {
         collapsedAnchor: CutoutAnchorCalculator.AnchorPx,
         displayWidthPx: Int,
         density: Float,
-    ): Placement = forMode(expanded, IslandTriggerMode.HYBRID, collapsedAnchor, displayWidthPx, density)
+    ): Placement = if (expanded) {
+        val widthPx = expandedWidthPx(displayWidthPx, density)
+        val fillsDisplay = widthPx >= displayWidthPx.coerceAtLeast(1)
+        Placement(if (fillsDisplay) Width.MATCH_PARENT else Width.FIXED,
+            if (fillsDisplay) 0 else expandedX(displayWidthPx, widthPx), collapsedAnchor.y,
+            explicitWidthPx = widthPx)
+    } else Placement(Width.WRAP_CONTENT, collapsedAnchor.x, collapsedAnchor.y)
 
     fun forMode(
         expanded: Boolean,
