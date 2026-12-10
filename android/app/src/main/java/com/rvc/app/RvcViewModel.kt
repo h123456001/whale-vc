@@ -511,11 +511,13 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                             _downloadState.value = (if (engineWasRunning) "变声运行中（导入不影响）· " else "") + stage
                         },
                         onFail = { message -> _importResult.value = message },
+                        preferredTier = if (_nativeTierSetting.value == "power_save") "b50" else "std",
+                        buildBothTiers = false,
                     ) ?: return@withContext null
                     val existingRole = RoleManager.resolveRoleDir(core.filesDir, converted.vid)
                     if (existingRole != null) {
                         runCatching {
-                            val staging = converted.generatorStd.parentFile
+                            val staging = converted.primaryGenerator.parentFile
                             if (staging != null && staging.name.startsWith(".pth-stage-") &&
                                 staging.canonicalFile.parentFile == RoleManager.rolesDir(core.filesDir).canonicalFile
                             ) staging.deleteRecursively()
@@ -527,7 +529,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     if (indexUri != null) {
                         _downloadProgress.value = 97
                         _downloadState.value = "正在关联可选索引…"
-                        val stagingDir = converted.generatorStd.parentFile
+                        val stagingDir = converted.primaryGenerator.parentFile
                         if (stagingDir == null || !stagingDir.name.startsWith(".pth-stage-")) {
                             throw IllegalStateException("该音色已存在，如需更新索引请先删除后重新导入")
                         }
@@ -535,7 +537,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                             .onSuccess { index = it }
                             .onFailure { warning = "索引未关联：${it.message ?: "格式不支持"}" }
                     }
-                    RoleManager.registerImportedRole(core.filesDir, converted.vid, converted.generatorStd, converted.generatorB50, index, converted.sr, converted.version)
+                    RoleManager.registerImportedRole(core.filesDir, converted.vid, converted.generatorStd, converted.generatorB50, index, converted.sr, converted.version, true)
                     _downloadProgress.value = 100
                     _downloadState.value = "导入完成"
                     converted.vid to warning
@@ -752,7 +754,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     private val _downloadingRoleId = MutableStateFlow<String?>(null)
     val downloadingRoleId: StateFlow<String?> = _downloadingRoleId.asStateFlow()
 
-    data class BaseModelStatus(val hubertReady: Boolean, val rmvpeReady: Boolean, val fcpeReady: Boolean)
+    data class BaseModelStatus(val hubertReady: Boolean, val rmvpeReady: Boolean, val fcpeReady: Boolean, val vadReady:Boolean)
 
     private val _baseModelStatus = MutableStateFlow(readBaseModelStatus())
     val baseModelStatus: StateFlow<BaseModelStatus> = _baseModelStatus.asStateFlow()
@@ -763,6 +765,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             hubertReady = store.resolveHubert(core.filesDir) != null,
             rmvpeReady = store.resolveRmvpe(core.filesDir) != null,
             fcpeReady = store.resolveFcpe(core.filesDir) != null,
+            vadReady = store.resolveSileroVad(core.filesDir) != null,
         )
     }
 
@@ -2631,6 +2634,11 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     fun setDebugRms(v: String) { _debugRms.value = v; persistParams(); onParamsChanged() }
     fun setDebugIdx(v: String) { _debugIdx.value = v; persistParams(); onParamsChanged() }
     fun setDebugProt(v: String) { _debugProt.value = v; persistParams(); onParamsChanged() }
+    fun applyVoiceCalibration(plan: VoiceAutoCalibrator.Plan) {
+        setDebugKey(plan.pitchShift.toString())
+        setDebugIdx("%.2f".format(java.util.Locale.US,plan.indexRate))
+        setDebugProt("%.2f".format(java.util.Locale.US,plan.protect))
+    }
     fun setDebugF0(v: String) { _debugF0.value = v; onParamsChanged() }
     fun setDebugBrightness(v: Int) { _debugBrightness.value = v; onParamsChanged() }
 
@@ -3360,6 +3368,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     /** 最近一次真实 RVC 推理块耗时，供总线/设置两页使用。 */
     private val _inferenceBlockMs = MutableStateFlow(0L)
     val inferenceBlockMs: StateFlow<Long> = _inferenceBlockMs.asStateFlow()
+    private val _lagP50Ms = MutableStateFlow(0L)
+    val lagP50Ms: StateFlow<Long> = _lagP50Ms.asStateFlow()
 
     /** 每块耗时明细（hub/f0/gen），用于确认 gen 是否走 HTP。 */
     private val _engineDetail = MutableStateFlow("—")
@@ -3432,7 +3442,9 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 _inputLevelRaw.value = levels.first
                 _inputLevel.value = levels.first
                 _outputLevel.value = levels.second
-                _inferenceBlockMs.value = AppAudioPreview.lastBlockMs
+                val latency = AppAudioPreview.nativeLatencyValues()
+                _inferenceBlockMs.value = latency.first
+                _lagP50Ms.value = latency.second
 
                 if (!AppAudioPreview.isRunning()) {
                     if (_halActive.value) {

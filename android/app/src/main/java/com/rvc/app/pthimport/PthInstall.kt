@@ -50,15 +50,26 @@ internal object PthInstall {
     }
 
     private fun resolveCached(cached: PthImportResult): PthImportResult? {
-        if (cached.generatorStd.isFile && cached.generatorB50.isFile) return cached
-        val staging = cached.generatorStd.parentFile ?: return null
+        val available = listOfNotNull(cached.generatorStd, cached.generatorB50)
+        if (available.all { it.isFile }) return cached
+        val staging = available.firstOrNull()?.parentFile ?: return null
         val rolesDir = staging.parentFile ?: return null
         val roleDir = File(rolesDir, cached.vid)
-        val std = File(roleDir, cached.generatorStd.name)
-        val b50 = File(roleDir, cached.generatorB50.name)
-        if (!std.isFile || !b50.isFile) return null
+        val std = cached.generatorStd?.let { File(roleDir, it.name) }
+        val b50 = cached.generatorB50?.let { File(roleDir, it.name) }
+        if (listOfNotNull(std, b50).any { !it.isFile }) return null
         val index = cached.indexBin?.let { File(roleDir, it.name) }?.takeIf { it.isFile }
         return cached.copy(generatorStd = std, generatorB50 = b50, indexBin = index)
+    }
+
+    private fun declaredGenerators(dir: File, vid: String): List<File> {
+        val manifest = JSONObject(readBounded(File(dir, "manifest.json"), MAX_MANIFEST_BYTES).toString(Charsets.UTF_8))
+        val names = listOf("generator", "generator_b50").map { key -> manifest.optString(key).takeIf { it.isNotBlank() } }.filterNotNull()
+        require(names.isNotEmpty()) { "stream-qdq manifest 必须声明至少一个生成器" }
+        return names.map { name ->
+            require(name.substringAfterLast('/') == name && name.startsWith(vid)) { "生成器路径非法：$name" }
+            File(dir, name)
+        }
     }
 
     @Synchronized
@@ -67,10 +78,8 @@ internal object PthInstall {
         require(staged.isDirectory) { "暂存目录不存在：${staged.name}" }
         require(staged.canonicalFile.parentFile == rolesDir.canonicalFile) { "暂存目录必须直接位于目标目录内" }
         require(staged.name.startsWith(STAGE_PREFIX)) { "暂存目录名无效：${staged.name}" }
-        for (suffix in suffixes) {
-            val f = File(staged, vid + suffix)
-            require(f.isFile && f.length() > 0) { "缺少已转换的模型 ${vid + suffix}" }
-        }
+        val generators = declaredGenerators(staged, vid)
+        require(generators.all { it.isFile && it.length() > 0 }) { "缺少已转换的生成器档位" }
         val manifest = File(staged, "manifest.json")
         require(manifest.isFile && manifest.length() > 0) { "暂存包缺少 manifest.json" }
         recover(rolesDir)
@@ -102,9 +111,8 @@ internal object PthInstall {
             }
             fromManifest
         }
-        for (suffix in suffixes) {
-            val f = File(ready, vid + suffix)
-            check(f.isFile && f.length() > 0) { "缺少已转换的模型 ${vid + suffix}" }
+        for (f in declaredGenerators(ready, vid)) {
+            check(f.isFile && f.length() > 0) { "缺少已转换的生成器 ${f.name}" }
         }
         check(File(ready, "manifest.json").isFile) { "已提交包缺少 manifest.json" }
         val dest = File(rolesDir, vid)

@@ -38,6 +38,12 @@ object NativeBaseModels {
             "https://www.modelscope.ai/models/Taocrypt/MicMask/resolve/master/base/fcpe_q8.onnx",
             "MIT", "FCPE", false,
         ),
+        SILERO_VAD(
+            "silero_vad_16k_op15.onnx", 1_250_932L,
+            "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b",
+            "https://github.com/snakers4/silero-vad/raw/refs/heads/master/src/silero_vad/data/silero_vad_16k_op15.onnx",
+            "MIT", "Silero VAD 6.3 (可选)", false,
+        ),
     }
 
     fun installFromStream(
@@ -73,6 +79,7 @@ object NativeBaseModels {
             }
             val problem = ModelCheck.onnxProblem(part)
             require(problem == null) { "ONNX 模型校验失败：$problem" }
+            if (kind == Kind.SILERO_VAD) require(sha256(part).equals(kind.sha256, ignoreCase = true)) { "Silero VAD SHA-256 校验失败" }
             try {
                 Files.move(part.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
             } catch (_: IOException) {
@@ -88,6 +95,12 @@ object NativeBaseModels {
         } finally {
             backup.delete()
         }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input -> val b=ByteArray(64*1024); while(true){val n=input.read(b);if(n<0)break;digest.update(b,0,n)} }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun replaceWithRollback(part: File, target: File, backup: File) {

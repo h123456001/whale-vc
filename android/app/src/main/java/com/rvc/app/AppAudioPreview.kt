@@ -274,6 +274,8 @@ object AppAudioPreview {
 
     /** 原生引擎性能快照；引擎未运行时为 null。 */
     fun nativePerf(): String? = activeNativeEngine?.takeIf { it.running }?.perf()
+    fun nativeLatencyValues(): Pair<Long, Long> = activeNativeEngine?.takeIf { it.running }
+        ?.let { it.inferenceBlockMs to it.lagP50Ms } ?: (0L to 0L)
 
     fun start(
         context: Context,
@@ -868,6 +870,8 @@ object AppAudioPreview {
         val captureBuf = FloatArray(INPUT_BLOCK)
         val inferBuf = FloatArray(INPUT_BLOCK)
         val pcm16 = ShortArray(INPUT_BLOCK)
+        val rawCopy = FloatArray(INPUT_BLOCK)
+        val gtcrnOut = FloatArray(INPUT_BLOCK)
         val rnnOut = FloatArray(INPUT_BLOCK + 480)
         val rackOut = FloatArray(INPUT_BLOCK + 480)
         val playBuf = FloatArray(PLAY_BLOCK)
@@ -925,10 +929,26 @@ object AppAudioPreview {
                     }
                     var block = captureBuf
                     var nproc = n
-                    if (rnn != null) {
-                        val m = rnn.process(captureBuf, rnnOut)
-                        if (m > 0) { block = rnnOut; nproc = m }
+                    var gtcrnApplied = false
+                    if (AudioMixBus.gtcrnEnabled && n > 0) {
+                        System.arraycopy(captureBuf, 0, rawCopy, 0, n)
+                        if (AudioMixBus.processGtcrn(captureBuf, gtcrnOut, n)) {
+                            block = gtcrnOut
+                            gtcrnApplied = true
+                            AudioMixBus.captureRawResidual(rawCopy, n, gtcrnOut, n)
+                        } else {
+                            AudioMixBus.disableGtcrn()
+                        }
                     }
+                    if (!gtcrnApplied && rnn != null) {
+                        if (!AudioMixBus.gtcrnEnabled) System.arraycopy(captureBuf, 0, rawCopy, 0, n)
+                        val m = rnn.process(captureBuf, rnnOut)
+                        AudioMixBus.captureRawResidual(rawCopy, n, rnnOut, m)
+                        if (m > 0) {
+                            block = rnnOut; nproc = m
+                        }
+                    }
+                    if (AudioMixBus.vad.enabled && nproc > 0) AudioMixBus.captureVadInPlace(block, nproc)
                     if (rack != null && nproc > 0 && !rackBypassed) {
                         var prePk = 0.0
                         for (i in 0 until nproc) { val v = kotlin.math.abs(block[i]).toDouble(); if (v > prePk) prePk = v }
@@ -971,6 +991,7 @@ object AppAudioPreview {
                 while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
                     // 固定 20ms 一拍：read 在欠载时也会填满 playBuf（10ms 余弦淡出）。
                     sess.output.read(playBuf, 0, playBuf.size)
+                    AudioMixBus.mixInPlace(playBuf, playBuf.size, nativeEngine.lagP50Ms)
                     if (!muteLocalPlayback) {
                         track.write(playBuf, 0, playBuf.size, AudioTrack.WRITE_BLOCKING)
                     }

@@ -23,12 +23,17 @@
 
 ## v0.8.0 UI implementation references
 
-The WhaleVC liquid-glass navigation, floating island and related UI are newly implemented in Jetpack Compose and do not bundle third-party binaries or copied source files. Their interaction and visual ideas were reviewed against:
+The WhaleVC liquid-glass navigation and floating-island UI are independently implemented in Jetpack Compose. Visual and interaction concepts were reviewed against:
 
 - **SukiSU-Nova** (https://github.com/SukiSU-Nova/SukiSU-Nova, GPL-3.0): attribution for spring-driven floating navigation and liquid-glass interaction concepts; no source code is redistributed here.
-- **AndroidLiquidGlass** (https://github.com/Kyant0/AndroidLiquidGlass, Apache-2.0): attribution for AGSL glass/refraction visual concepts; no source code is redistributed here.
+- **AndroidLiquidGlass** (https://github.com/Kyant0/AndroidLiquidGlass, Apache-2.0): attribution for AGSL glass/refraction visual concepts; `io.github.kyant0:backdrop-android:2.0.0` is separately included under Apache-2.0.
+- **SmartIsland** (https://github.com/agupta07505/SmartIsland, GPL-3.0): attribution for display-cutout positioning and expanded/collapsed anchoring concepts; no source code is redistributed here.
 
-The implementation remains on existing Compose Foundation / platform APIs and adds no Material3 or heavyweight UI dependency.
+## v0.8.0 PR #72 audio/media additions
+
+- **Silero VAD 6.3** — https://github.com/snakers4/silero-vad, MIT License. The optional `silero_vad_16k_op15.onnx` is user-requested download/import only; SHA-256 is verified before installation. It is not bundled in the APK. No attribution to upstream is implied for WhaleVC's independent adapter code.
+- **Android MediaSession / MediaCodec / MediaExtractor** — Android platform APIs, Apache-2.0/AOSP; used for optional system-player controls and local audio decoding. No third-party music login or account API is used.
+- **WhaleVC soundboard, vinyl streaming, residual alignment, VAD adapter, voice calibration and Echidna preset code** — original WhaleVC GPL-3.0 code; no FFmpeg or additional native dependency is introduced by these modules.
 
 
 以下组件**不包含在本仓库/APK/catalog 中**,仅供用户本地自行处理时知悉:

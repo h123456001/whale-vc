@@ -341,6 +341,20 @@ fun GlassSettingsScreen(
                         onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.FCPE) },
                         onImport = { importingBaseModelKind = NativeBaseModels.Kind.FCPE; baseModelPicker.launch(arrayOf("*/*")) },
                     )
+                    NativeBaseModelRow(
+                        kind = NativeBaseModels.Kind.SILERO_VAD,
+                        ready = baseModelStatus.vadReady,
+                        downloading = downloading,
+                        onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.SILERO_VAD) },
+                        onImport = { importingBaseModelKind = NativeBaseModels.Kind.SILERO_VAD; baseModelPicker.launch(arrayOf("*/*")) },
+                    )
+                    NativeBaseModelRow(
+                        kind = NativeBaseModels.Kind.SILERO_VAD,
+                        ready = baseModelStatus.vadReady,
+                        downloading = downloading,
+                        onDownload = { vm.downloadBaseModel(NativeBaseModels.Kind.SILERO_VAD) },
+                        onImport = { importingBaseModelKind = NativeBaseModels.Kind.SILERO_VAD; baseModelPicker.launch(arrayOf("*/*")) },
+                    )
                     if (!downloading && !importResult.isNullOrBlank()) {
                         Text(importResult!!, fontSize = 11.sp, color = GlassPalette.Ink3)
                     }
