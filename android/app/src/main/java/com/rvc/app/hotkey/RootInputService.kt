@@ -1,0 +1,71 @@
+/* Copyright (C) 2026 WhaleVC contributors; SPDX-License-Identifier: GPL-3.0-only */
+package com.rvc.app.hotkey
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+import android.os.SystemClock
+import com.rvc.app.island.IslandCommand
+import com.rvc.app.island.IslandStateBus
+
+/** Explicitly opt-in Root input reader, independent of AccessibilityService. */
+class RootInputService : Service() {
+    private var transport: RootInputTransport? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        transport = RootInputTransport(
+            onCommand = { command ->
+                IslandStateBus.command(
+                    when (command) {
+                        VolumeKeyStateMachine.Command.ToggleExpand -> IslandCommand.TriggerToggle(com.rvc.app.island.IslandTriggerSource.VOLUME_KEY)
+                        VolumeKeyStateMachine.Command.ToggleBypass -> IslandCommand.ToggleBypass
+                    },
+                )
+            },
+            onState = { active, status ->
+                RootInputStatus.publish(status)
+                IslandStateBus.update { it.copy(statusText = status) }
+                if (!active) setEnabledPreference(false)
+            },
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val enabled = intent?.getBooleanExtra(EXTRA_ENABLED, false) == true
+        if (!enabled) {
+            transport?.stop()
+            setEnabledPreference(false)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        setEnabledPreference(true)
+        if (transport?.start(true) != true) setEnabledPreference(false)
+        return START_NOT_STICKY
+    }
+
+    private fun setEnabledPreference(enabled: Boolean) {
+        getSharedPreferences(RootInputTransport.PREF_FILE, MODE_PRIVATE).edit()
+            .putBoolean(RootInputTransport.PREF_ENABLED, enabled).apply()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onDestroy() { transport?.stop(); transport = null; super.onDestroy() }
+
+    companion object {
+        private const val EXTRA_ENABLED = "root_input_enabled"
+        fun setEnabled(context: Context, enabled: Boolean): Boolean {
+            val prefs = context.getSharedPreferences(RootInputTransport.PREF_FILE, Context.MODE_PRIVATE)
+            prefs.edit().putBoolean(RootInputTransport.PREF_ENABLED, enabled).apply()
+            return runCatching {
+                if (enabled) context.startService(Intent(context, RootInputService::class.java).putExtra(EXTRA_ENABLED, true))
+                else context.stopService(Intent(context, RootInputService::class.java))
+                true
+            }.getOrElse {
+                prefs.edit().putBoolean(RootInputTransport.PREF_ENABLED, false).apply()
+                false
+            }
+        }
+    }
+}

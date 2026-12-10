@@ -30,14 +30,23 @@ class ExperiencePoliciesTest {
         assertEquals(SmartImportKind.ZIP, SmartImportRoute.classify(null))
     }
 
-    @Test fun permissionGateRequiresAllFourAndReportsMissingCountAndNextItem() {
-        val all = PermissionSnapshot.of(true, true, true, true, 35)
+    @Test fun settingsRoundTripPolicyCoversAllSettingsPermissionFlows() {
+        assertTrue(PermissionSettingsPolicy.requiresResume(RequiredPermission.BACKGROUND_UNRESTRICTED, 35))
+        assertTrue(PermissionSettingsPolicy.requiresResume(RequiredPermission.ALL_FILES, 33))
+        assertFalse(PermissionSettingsPolicy.requiresResume(RequiredPermission.ALL_FILES, 32))
+        assertTrue(PermissionSettingsPolicy.requiresResume(RequiredPermission.OVERLAY, 29))
+        assertFalse(PermissionSettingsPolicy.requiresResume(RequiredPermission.MICROPHONE, 35))
+    }
+
+    @Test fun permissionGateRequiresAllFiveAndReportsMissingCountAndNextItem() {
+        val all = PermissionSnapshot.of(true, true, true, true, 35, true)
         assertTrue(all.allRequiredGranted()); assertEquals(0, all.missingCount()); assertNull(all.nextMissing())
         val permissions = listOf(
-            RequiredPermission.MICROPHONE to { m: Boolean -> PermissionSnapshot.of(m, true, true, true, 35) },
-            RequiredPermission.ALL_FILES to { m: Boolean -> PermissionSnapshot.of(true, m, true, true, 35) },
-            RequiredPermission.BACKGROUND_UNRESTRICTED to { m: Boolean -> PermissionSnapshot.of(true, true, m, true, 35) },
-            RequiredPermission.NOTIFICATIONS to { m: Boolean -> PermissionSnapshot.of(true, true, true, m, 35) },
+            RequiredPermission.MICROPHONE to { m: Boolean -> PermissionSnapshot.of(m, true, true, true, 35, true) },
+            RequiredPermission.ALL_FILES to { m: Boolean -> PermissionSnapshot.of(true, m, true, true, 35, true) },
+            RequiredPermission.BACKGROUND_UNRESTRICTED to { m: Boolean -> PermissionSnapshot.of(true, true, m, true, 35, true) },
+            RequiredPermission.NOTIFICATIONS to { m: Boolean -> PermissionSnapshot.of(true, true, true, m, 35, true) },
+            RequiredPermission.OVERLAY to { m: Boolean -> PermissionSnapshot.of(true, true, true, true, 35, m) },
         )
         permissions.forEach { (expected, make) ->
             val snapshot = make(false)
@@ -45,6 +54,10 @@ class ExperiencePoliciesTest {
             assertEquals(1, snapshot.missingCount())
             assertEquals(expected, snapshot.nextMissing())
         }
+        val allMissing=PermissionSnapshot.of(false,false,false,false,35,false)
+        assertEquals(5,allMissing.missingCount())
+        assertEquals(RequiredPermission.MICROPHONE,allMissing.nextMissing())
+        assertEquals(RequiredPermission.OVERLAY,PermissionSnapshot.of(true,true,true,true,35,false).nextMissing())
     }
 
     @Test fun notificationsAreAutoGrantedBelowAndroid13AndStoppedFeatureErrorsAreSuppressed() {

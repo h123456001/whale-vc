@@ -1,4 +1,7 @@
 package com.rvc.app
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.compose.animation.AnimatedContent
@@ -13,7 +16,12 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -64,8 +72,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.rvc.app.ui.liquid.WhaleSlidingBottomBar
+import com.rvc.app.island.IslandCommand
+import com.rvc.app.island.IslandStateBus
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yukonga.miuix.kmp.basic.Icon
@@ -100,7 +113,7 @@ private enum class GlassTab(val label: String, val icon: ImageVector) {
  * 所有六种 skin × theme 组合共享本体尺寸、项目槽位、indicator 形状和动效。
  */
 internal object GlassBottomNavGeometry {
-    val BarHeight: Dp = 64.dp
+    val BarHeight: Dp = 66.dp
     val HorizontalInset: Dp = 18.dp
     // True concentric capsule: outer R=32dp, inner R=26dp -> symmetric 6dp gap on top/bottom/left/right.
     val IndicatorHeight: Dp = 52.dp
@@ -131,8 +144,31 @@ fun GlassAppShell(
         vm.refreshGuard()
         vm.startInjectStats()
     }
+    val rootLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(rootLifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && vm.rootType.value in setOf("none", "检测失败", "检测中")) vm.refreshGuard()
+        }
+        rootLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { rootLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(vm) {
-        onDispose { vm.stopInjectStats() }
+        IslandStateBus.setCommandHandler { command ->
+            when (command) {
+                IslandCommand.ToggleEngine -> vm.setHalActive(!vm.halActive.value)
+                IslandCommand.ToggleBypass -> {
+                    val bypass = !IslandStateBus.snapshot.value.bypass
+                    IslandStateBus.update { it.copy(bypass = bypass) }
+                    vm.setHalActive(!bypass)
+                }
+                is IslandCommand.SelectVoice -> vm.setCurrentRole(command.roleId)
+                else -> Unit
+            }
+        }
+        onDispose {
+            vm.stopInjectStats()
+            IslandStateBus.setCommandHandler(null)
+        }
     }
 
     var current by remember { mutableIntStateOf(0) }
@@ -152,6 +188,13 @@ fun GlassAppShell(
     // The page viewport ends exactly at the tab bar's top. Its own bottom padding is
     // only reading clearance; content cannot render under tab labels.
     val pagePadding = PaddingValues(top = safeTop + 6.dp, bottom = 28.dp)
+    val themeContext = LocalContext.current
+    val themeStore = remember(themeContext) { com.rvc.app.theme.CustomThemeStore(themeContext) }
+    val themeVersion by com.rvc.app.theme.CustomThemeStore.changes.collectAsState()
+    val themeBlur by com.rvc.app.theme.CustomThemeStore.blurDp.collectAsState()
+    val themeOverlay by com.rvc.app.theme.CustomThemeStore.overlayAlpha.collectAsState()
+    val themePhoto = remember(themeStore, themeVersion) { themeStore.image()?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }
+    val rootBackdrop = rememberLayerBackdrop()
     val skin by vm.glassSkin.collectAsStateWithLifecycle()
     val themeMode by vm.glassThemeMode.collectAsStateWithLifecycle()
     val reduceMotion by vm.glassReduceMotion.collectAsStateWithLifecycle()
@@ -190,6 +233,10 @@ fun GlassAppShell(
         label = "role-accent",
     )
     GlassPalette.updateAccent(animatedAccent)
+    val explicitAccent = themeStore.accentColor()
+    val activeThemeColor = com.rvc.app.CustomThemeAccentPolicy.selectedAccent(themeStore.photoColor(), explicitAccent)
+        ?: themeStore.photoColor() ?: 0xFFEC6A4A.toInt()
+    GlassPalette.setThemePrimary(androidx.compose.ui.graphics.Color(activeThemeColor))
     // slideIn/Out 的 offset lambda 单位是像素。直接返回 22 在 xxhdpi 上
     // 只有约 7dp，远小于网页的 22px 视觉位移。
     val pageSlidePx = with(LocalDensity.current) { 22.dp.roundToPx() }
@@ -201,7 +248,7 @@ fun GlassAppShell(
             .background(GlassPalette.Bg),
         contentAlignment = Alignment.Center,
     ) {
-        // 网页原型的 `.app` 是无条件 max-width:440px。此前以 520dp 才收窄，
+        // 网页原型的 `.app` 有无条件 max-width:440px；桌面外壳略窄时才添加环境光。
         // 使 441~520dp 的手机/分屏里所有元素被整体放大，是“布局太大”的主因。
         val wide = maxWidth > 440.dp
         // 网页只在 >=520px 时把 app 变成带圆角与外投影的桌面画布；
@@ -220,11 +267,21 @@ fun GlassAppShell(
                 .clip(if (desktop) RoundedCornerShape(32.dp) else RoundedCornerShape(0.dp))
                 .background(GlassPalette.Bg),
         ) {
+        if (themePhoto != null) {
+            Image(bitmap=themePhoto, contentDescription="自定义背景照片", contentScale=ContentScale.Crop,
+                modifier=Modifier.fillMaxSize().blur(themeBlur.dp))
+            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha=themeOverlay)))
+        }
         // 网页有两层背景语言：工程皮肤只保留 app::before 的单束环境光；
         // frost 才叠三色极光和细颗粒。哑光保持纯底，不能让光穿过软质表面。
         val engineRunning by vm.halActive.collectAsStateWithLifecycle()
         val injectRunning by vm.injectRunning.collectAsStateWithLifecycle()
         val engineFault = engineRunning && !injectRunning
+        LaunchedEffect(engineRunning, currentRoleId, roles) {
+            val role = roles.firstOrNull { it.modelId == currentRoleId }
+            IslandStateBus.update { it.copy(engineRunning = engineRunning, voiceName = role?.name ?: "待命", voiceRoles = roles.map { r -> r.modelId to r.name }) }
+        }
+        if (themePhoto == null) {
         when (skin) {
             "eng" -> Box(Modifier.fillMaxSize()) {
                 EngGridBackdrop(modifier = Modifier.fillMaxSize())
@@ -237,6 +294,7 @@ fun GlassAppShell(
                 AuroraBackground(running = engineRunning, modifier = Modifier.fillMaxSize())
                 FrostGrain(modifier = Modifier.fillMaxSize())
             }
+        }
         }
 
         AnimatedContent(
@@ -265,6 +323,7 @@ fun GlassAppShell(
             label = "glass-page",
             modifier = Modifier
                 .fillMaxSize()
+                .layerBackdrop(rootBackdrop)
                 .padding(bottom = GlassBottomNavGeometry.BarHeight + safeBottom + 8.dp)
                 .fadeVerticalEdges(topHeight = safeTop + 24.dp, bottomHeight = 40.dp),
         ) { index ->
@@ -321,15 +380,22 @@ fun GlassAppShell(
                 .padding(start = GlassBottomNavGeometry.HorizontalInset, end = GlassBottomNavGeometry.HorizontalInset, bottom = 10.dp)
                 .height(GlassBottomNavGeometry.BarHeight),
         ) {
-            GlassBottomTabs(
-                tabs = tabs,
-                selected = current,
-                engineRunning = engineRunning,
-                engineFault = engineFault,
-                onSelect = { next -> current = next },
+            WhaleSlidingBottomBar(
+                selectedIndex = current,
+                onSelected = { current = it },
+                tabsCount = tabs.size,
+                backdrop = rootBackdrop,
                 modifier = Modifier.fillMaxSize(),
-            )
-        } // 底栏 Box 在此闭合（Notice 必须是外层全屏 Box 的直接子元素）
+            ) { index, selected ->
+                val tab = tabs[index]
+                val tint = if (selected) GlassPalette.bottomNavSelectedTint() else GlassPalette.Ink2
+                androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(painter = rememberVectorPainter(tab.icon), contentDescription = tab.label, tint = tint, modifier = Modifier.width(GlassBottomNavGeometry.IconSize).height(GlassBottomNavGeometry.IconSize))
+                    Spacer(Modifier.height(GlassBottomNavGeometry.IconLabelGap))
+                    Text(tab.label, fontSize = GlassBottomNavGeometry.LabelSize, color = tint, fontWeight = androidx.compose.ui.text.font.FontWeight(if (selected) 600 else 500))
+                }
+            }
+        } // GlassBottomTabs( legacy slot replaced by WhaleSlidingBottomBar); bottom Box closes before Notice
 
         // ===== 【0.5.1 热修 / 审计返工 B2】全局 vm.notice 提示条 =====
         // 声明在 BottomScrim 与 GlassBottomTabs **之后**：z-order 最高，不会被底栏

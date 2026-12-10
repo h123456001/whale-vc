@@ -21,11 +21,20 @@
 | models/df3r_T18_emb.onnx | Rikorose/DeepFilterNet | MIT | Copyright (c) 2021 Hendrik Schröter |
 | periphery/* | RVC-Project/Retrieval-based-Voice-Conversion-WebUI | MIT | Copyright (c) 2023 liujing04, 源文雨, Ftps |
 
+## v0.8.0 UI implementation references
+
+The WhaleVC liquid-glass navigation and floating-island UI are independently implemented in Jetpack Compose. Visual and interaction concepts were reviewed against:
+
+- **SukiSU-Nova** (https://github.com/SukiSU-Nova/SukiSU-Nova, GPL-3.0): attribution for spring-driven floating navigation and liquid-glass interaction concepts; no source code is redistributed here.
+- **AndroidLiquidGlass** (https://github.com/Kyant0/AndroidLiquidGlass, Apache-2.0): attribution for AGSL glass/refraction visual concepts; `io.github.kyant0:backdrop-android:2.0.0` is separately included under Apache-2.0.
+- **SmartIsland** (https://github.com/agupta07505/SmartIsland, GPL-3.0): attribution for display-cutout positioning and expanded/collapsed anchoring concepts; no source code is redistributed here.
+
 ## v0.8.0 PR #72 audio/media additions
 
 - **Silero VAD 6.3** — https://github.com/snakers4/silero-vad, MIT License. The optional `silero_vad_16k_op15.onnx` is user-requested download/import only; SHA-256 is verified before installation. It is not bundled in the APK. No attribution to upstream is implied for WhaleVC's independent adapter code.
 - **Android MediaSession / MediaCodec / MediaExtractor** — Android platform APIs, Apache-2.0/AOSP; used for optional system-player controls and local audio decoding. No third-party music login or account API is used.
-- **WhaleVC soundboard, vinyl streaming, residual alignment, VAD adapter, voice calibration and Echidna preset code** — original WhaleVC GPL-3.0 code; no FFmpeg or additional native dependency is introduced by these modules.
+- **GTCRN denoiser** — https://github.com/Xiaobin-Rong/gtcrn, MIT License. The optional `gtcrn_simple.onnx` model is fetched from the sherpa-onnx release project (https://github.com/k2-fsa/sherpa-onnx) only on request or imported by the user; SHA-256 is verified before use and the model is not bundled in the APK.
+- **Echidna DSP preset asset** — https://github.com/supermarsx/echidna. `libech_dsp.so` is subject to a non-commercial restriction; WhaleVC discloses this dependency and plans complete replacement in v0.8.x. Do not redistribute it for commercial use unless separately authorized.
 
 
 以下组件**不包含在本仓库/APK/catalog 中**,仅供用户本地自行处理时知悉:
@@ -46,6 +55,7 @@
 | androidx.activity:activity-compose | AndroidX | Apache-2.0 | Compose Activity 集成 |
 | androidx.lifecycle:lifecycle-viewmodel-compose | AndroidX | Apache-2.0 | ViewModel + Compose 集成 |
 | androidx.navigationevent:navigationevent-compose | AndroidX | Apache-2.0 | Overlay 组件返回事件分发 |
+| io.github.kyant0:backdrop-android:2.0.0 | Kyant0/AndroidLiquidGlass | Apache-2.0 | 原版Backdrop Compose运行库；本项目锁定2.0.0，不包含2.0.2 |
 | Compose Multiplatform(org.jetbrains.compose) | JetBrains | Apache-2.0 | Compose 运行时/基础组件(1.11.1) |
 | ONNX Runtime | microsoft/onnxruntime | MIT | `libonnxruntime.so` |
 | LLVM libc++ | LLVM 项目 | Apache-2.0 + LLVM 例外 | `libc++.so` |

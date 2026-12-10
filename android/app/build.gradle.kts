@@ -137,6 +137,7 @@ android {
 }
 
 dependencies {
+    implementation("io.github.kyant0:backdrop-android:2.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20160810")
 
@@ -155,7 +156,9 @@ dependencies {
     // 显式声明让它成为直接依赖，版本对齐 compose bom。
     implementation("androidx.compose.animation:animation:1.7.6")
     // ViewModel(Compose 集成:viewModel() + collectAsStateWithLifecycle 等)
+    implementation("androidx.lifecycle:lifecycle-runtime:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.savedstate:savedstate:1.2.1")
     // Miuix 0.9.3 Overlay 组件(OverlayDialog 等)内部 NavigationBackHandler 依赖
     // LocalNavigationEventDispatcherOwner;显式声明以在根组件提供(版本与 miuix 传递一致)
     implementation("androidx.navigationevent:navigationevent-compose:1.1.2")

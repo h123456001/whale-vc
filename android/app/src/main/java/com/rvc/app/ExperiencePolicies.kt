@@ -48,34 +48,48 @@ internal object PermissionGate {
         val notifications = sdk < 33 || androidx.core.content.ContextCompat.checkSelfPermission(
             context, android.Manifest.permission.POST_NOTIFICATIONS,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        return PermissionSnapshot.of(microphone, allFiles, background, notifications, sdk)
+        val overlay = android.provider.Settings.canDrawOverlays(context)
+        return PermissionSnapshot.of(microphone, allFiles, background, notifications, sdk, overlay)
     }
 
     fun canInstallPackages(context: android.content.Context): Boolean =
         android.os.Build.VERSION.SDK_INT < 26 || context.packageManager.canRequestPackageInstalls()
 }
 
-internal enum class RequiredPermission { MICROPHONE, ALL_FILES, BACKGROUND_UNRESTRICTED, NOTIFICATIONS }
+internal object PermissionSettingsPolicy {
+    fun requiresResume(permission: RequiredPermission, sdkInt: Int): Boolean =
+        permission == RequiredPermission.BACKGROUND_UNRESTRICTED ||
+            (permission == RequiredPermission.ALL_FILES && sdkInt >= 33) ||
+            permission == RequiredPermission.OVERLAY
+}
+
+internal object CustomThemeAccentPolicy {
+    fun selectedAccent(photoColor: Int?, explicitAccent: Int?): Int? = explicitAccent ?: photoColor
+}
+
+internal enum class RequiredPermission { MICROPHONE, ALL_FILES, BACKGROUND_UNRESTRICTED, NOTIFICATIONS, OVERLAY }
 
 internal data class PermissionSnapshot(
     val microphone: Boolean,
     val allFiles: Boolean,
     val backgroundUnrestricted: Boolean,
     val notifications: Boolean,
+    val overlay: Boolean = true,
 ) {
     fun missing(): List<RequiredPermission> = buildList {
         if (!microphone) add(RequiredPermission.MICROPHONE)
         if (!allFiles) add(RequiredPermission.ALL_FILES)
         if (!backgroundUnrestricted) add(RequiredPermission.BACKGROUND_UNRESTRICTED)
         if (!notifications) add(RequiredPermission.NOTIFICATIONS)
+        if (!overlay) add(RequiredPermission.OVERLAY)
     }
     fun allRequiredGranted(): Boolean = missing().isEmpty()
     fun nextMissing(): RequiredPermission? = missing().firstOrNull()
     fun missingCount(): Int = missing().size
 
     companion object {
-        fun of(microphone: Boolean, allFiles: Boolean, backgroundUnrestricted: Boolean, notifications: Boolean, sdkInt: Int): PermissionSnapshot =
-            PermissionSnapshot(microphone, allFiles, backgroundUnrestricted, notifications || sdkInt < 33)
+        fun of(microphone: Boolean, allFiles: Boolean, backgroundUnrestricted: Boolean, notifications: Boolean, sdkInt: Int, overlay: Boolean = true): PermissionSnapshot =
+            PermissionSnapshot(microphone, allFiles, backgroundUnrestricted, notifications || sdkInt < 33, overlay)
     }
 }
 

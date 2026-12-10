@@ -63,26 +63,30 @@ object DeviceGuard {
      * 这里只做 unset，**不写死任何系统库路径**（保留系统默认搜索行为）。
      * 注意：toybox 命令（id/ls/cat）不受影响，前置 unset 对它们无副作用。
      */
-    fun suExec(cmd: String, maxOutputBytes: Int = 4096): Pair<Int, String> {
-        val candidates = listOf(
-            "su",
-            "/data/adb/ksu/bin/su",
-            "/system/bin/su",
-            "/system/xbin/su",
-            "/sbin/su"
-        )
-        val wrapped = "unset LD_LIBRARY_PATH LD_PRELOAD LD_DEBUG 2>/dev/null; " + cmd
-        for (su in candidates) {
-            try {
-                val p = ProcessBuilder(su, "-c", wrapped).redirectErrorStream(true).start()
-                val out = p.inputStream.use { BoundedStreams.readUpTo(it, maxOutputBytes).toString(Charsets.UTF_8) }
-                val rc = p.waitFor()
-                if (rc == 0 || out.isNotBlank()) return rc to out
-            } catch (t: Throwable) {
-                // 这个 su 不存在/不可执行,试下一个
-            }
+    internal val suCandidates = listOf(
+        "su", "/system/bin/su", "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su",
+        "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su",
+    )
+
+    internal fun firstSuccessfulSuResult(candidates: List<String>, execute: (String) -> Pair<Int, String>): Pair<Int, String> {
+        var last = -1 to ""
+        for (candidate in candidates) {
+            val result = try { execute(candidate) } catch (_: Throwable) { -1 to "" }
+            last = result
+            if (result.first == 0) return result
         }
-        return -1 to ""
+        return last
+    }
+
+    internal fun outputHasRootUid(output: String): Boolean = Regex("\\buid=0(?:\\(|\\b)").containsMatchIn(output)
+
+    fun suExec(cmd: String, maxOutputBytes: Int = 4096): Pair<Int, String> {
+        val wrapped = "unset LD_LIBRARY_PATH LD_PRELOAD LD_DEBUG 2>/dev/null; " + cmd
+        return firstSuccessfulSuResult(suCandidates) { su ->
+            val p = ProcessBuilder(su, "-c", wrapped).redirectErrorStream(true).start()
+            val out = p.inputStream.use { BoundedStreams.readUpTo(it, maxOutputBytes).toString(Charsets.UTF_8) }
+            p.waitFor() to out
+        }
     }
 
     /**
@@ -121,22 +125,15 @@ object DeviceGuard {
      * 1) 先查 App 可读的 Magisk 二进制路径(无需 su 授权)。
      * 2) 查不到时试 su:能提权再区分 KSU(存在 /data/adb/ksu)。
      */
+    internal fun rootTypeFromSuProbe(exitCode: Int, output: String, ksuPresent: Boolean): String =
+        if (exitCode != 0 || !outputHasRootUid(output)) "none"
+        else if (ksuPresent) "ksu" else "magisk"
+
     fun rootType(): String {
-        val magiskPaths = listOf(
-            "/product/bin/magisk", "/system/bin/magisk", "/sbin/magisk",
-            "/debug_ramdisk/magisk",
-        )
-        for (p in magiskPaths) {
-            try { if (File(p).exists()) return "magisk" } catch (_: Throwable) {}
-        }
-        // 可读路径查不到 → su 探测(需要用户已授权本应用)
-        val (rc, _) = suExec("id")
-        if (rc == 0) {
-            val (rc2, _) = suExec("ls -d /data/adb/ksu 2>/dev/null")
-            if (rc2 == 0) return "ksu"
-            return "magisk"
-        }
-        return "none"
+        val (rc, idOutput) = suExec("id")
+        if (rc != 0 || !outputHasRootUid(idOutput)) return "none"
+        val (ksuRc, _) = suExec("ls -d /data/adb/ksu 2>/dev/null")
+        return rootTypeFromSuProbe(rc, idOutput, ksuPresent = ksuRc == 0)
     }
 
     /**

@@ -1,0 +1,61 @@
+/*
+ * Copyright (C) 2026 WhaleVC contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+package com.rvc.app.island
+
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class IslandTriggerSource { TOUCH, VOLUME_KEY }
+
+enum class IslandTriggerMode(val storageValue: String) {
+    TOUCH_ONLY("touch_only"),
+    VOLUME_KEY_ONLY("volume_key_only"),
+    HYBRID("hybrid");
+
+    companion object {
+        fun fromStorage(value: String?): IslandTriggerMode = entries.firstOrNull { it.storageValue == value } ?: HYBRID
+    }
+}
+
+sealed interface IslandCommand {
+    data object ToggleExpand : IslandCommand
+    data class TriggerToggle(val source: IslandTriggerSource) : IslandCommand
+    data object ToggleBypass : IslandCommand
+    data object ToggleEngine : IslandCommand
+    data class SelectVoice(val roleId: String) : IslandCommand
+    data class SetExpanded(val expanded: Boolean) : IslandCommand
+    data class SetFloating(val enabled: Boolean) : IslandCommand
+    data class SetTriggerMode(val mode: IslandTriggerMode) : IslandCommand
+    data class Move(val x: Int, val y: Int) : IslandCommand
+}
+
+data class IslandSnapshot(
+    val expanded: Boolean = false,
+    val floating: Boolean = false,
+    val engineRunning: Boolean = false,
+    val bypass: Boolean = false,
+    val voiceName: String = "待命",
+    val voiceRoles: List<Pair<String, String>> = emptyList(),
+    val statusText: String = "鲸变已就绪",
+    val latencyText: String = "",
+    val triggerMode: IslandTriggerMode = IslandTriggerMode.HYBRID,
+)
+
+object IslandStateBus {
+    private val _snapshot = MutableStateFlow(IslandSnapshot())
+    val snapshot: StateFlow<IslandSnapshot> = _snapshot.asStateFlow()
+    private val _commands = MutableSharedFlow<IslandCommand>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val commands: SharedFlow<IslandCommand> = _commands.asSharedFlow()
+    @Volatile private var commandHandler: ((IslandCommand) -> Unit)? = null
+    fun setCommandHandler(handler: ((IslandCommand) -> Unit)?) { commandHandler = handler }
+    fun route(command: IslandCommand): Boolean { val handler = commandHandler ?: return false; handler(command); return true }
+    fun update(transform: (IslandSnapshot) -> IslandSnapshot) { _snapshot.value = transform(_snapshot.value) }
+    fun command(command: IslandCommand): Boolean = _commands.tryEmit(command)
+}

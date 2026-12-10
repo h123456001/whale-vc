@@ -1,0 +1,171 @@
+/*
+ * Copyright (C) 2026 WhaleVC contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+package com.rvc.app.island
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.IBinder
+import android.provider.Settings
+import com.rvc.app.RvcAudioService
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+
+/** User-enabled WindowManager overlay controller; permission and attachment failures remain off. */
+class IslandOverlayService : Service() {
+    private var host: FloatingIslandHost? = null
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
+    private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+
+    override fun onCreate() {
+        super.onCreate()
+        host = FloatingIslandHost(this)
+        val mode = IslandTriggerMode.fromStorage(prefs.getString(KEY_TRIGGER_MODE, null))
+        IslandStateBus.update { it.copy(triggerMode = mode) }
+        scope.launch {
+            IslandStateBus.commands.collect { command ->
+                when (command) {
+                    IslandCommand.ToggleExpand -> {
+                        if (IslandTriggerPolicy.acceptsTouch(IslandStateBus.snapshot.value.triggerMode)) {
+                            setExpanded(!IslandStateBus.snapshot.value.expanded)
+                        }
+                    }
+                    is IslandCommand.TriggerToggle -> {
+                        if (IslandTriggerPolicy.accepts(IslandStateBus.snapshot.value.triggerMode, command.source)) {
+                            setExpanded(!IslandStateBus.snapshot.value.expanded)
+                        }
+                    }
+                    is IslandCommand.SetExpanded -> setExpanded(command.expanded)
+                    is IslandCommand.SetFloating -> setFloating(command.enabled)
+                    is IslandCommand.SetTriggerMode -> setTriggerMode(command.mode)
+                    IslandCommand.ToggleEngine -> if (!IslandStateBus.route(command)) {
+                        if (IslandStateBus.snapshot.value.engineRunning) RvcAudioService.stop(this@IslandOverlayService) else RvcAudioService.start(this@IslandOverlayService)
+                    }
+                    IslandCommand.ToggleBypass -> if (!IslandStateBus.route(command)) {
+                        val bypass = !IslandStateBus.snapshot.value.bypass
+                        IslandStateBus.update { it.copy(bypass = bypass) }
+                        if (bypass) RvcAudioService.stop(this@IslandOverlayService) else RvcAudioService.start(this@IslandOverlayService)
+                    }
+                    is IslandCommand.SelectVoice -> if (!IslandStateBus.route(command)) IslandStateBus.update { it.copy(voiceName = command.roleId) }
+                    is IslandCommand.Move -> host?.updatePosition(command.x, command.y)
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requested = intent?.getBooleanExtra(EXTRA_ENABLED, true) == true
+        if (requested && Settings.canDrawOverlays(this)) {
+            IslandStateBus.update { it.copy(floating = true) }
+            applyVisibility()
+        } else {
+            IslandStateBus.update { it.copy(floating = false, expanded = false) }
+            host?.relayoutForExpanded(false)
+            host?.hide()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun setFloating(enabled: Boolean) {
+        if (!enabled) {
+            IslandStateBus.update { it.copy(floating = false, expanded = false) }
+            host?.relayoutForExpanded(false)
+            host?.hide()
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            IslandStateBus.update { it.copy(floating = false, expanded = false, statusText = "请先授予悬浮窗权限") }
+            host?.hide()
+            return
+        }
+        IslandStateBus.update { it.copy(floating = true) }
+        applyVisibility()
+    }
+
+    private fun setExpanded(expanded: Boolean) {
+        val snapshot = IslandStateBus.snapshot.value
+        if (!snapshot.floating || !Settings.canDrawOverlays(this)) {
+            IslandStateBus.update { it.copy(expanded = false, floating = false) }
+            host?.hide()
+            return
+        }
+        IslandStateBus.update { it.copy(expanded = expanded) }
+        applyVisibility()
+    }
+
+    private fun setTriggerMode(mode: IslandTriggerMode) {
+        prefs.edit().putString(KEY_TRIGGER_MODE, mode.storageValue).apply()
+        IslandStateBus.update { it.copy(triggerMode = mode, expanded = false) }
+        applyVisibility()
+    }
+
+    private fun applyVisibility() {
+        val state = IslandStateBus.snapshot.value
+        if (!state.floating || !Settings.canDrawOverlays(this) || !IslandTriggerPolicy.shouldShowVisibleOverlay(true, true, state.triggerMode, state.expanded)) {
+            host?.hide()
+            IslandStateBus.update { it.copy(expanded = false) }
+            return
+        }
+        val attached = host?.show() == true
+        if (!attached) {
+            IslandStateBus.update { it.copy(floating = false, expanded = false, statusText = "悬浮窗未能显示，请检查权限") }
+            host?.hide()
+        } else {
+            host?.relayoutForExpanded(state.expanded)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        host?.onConfigurationChanged()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onDestroy() {
+        scope.cancel()
+        host?.hide(); host=null
+        IslandStateBus.update { it.copy(floating = false, expanded = false) }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_ENABLED = "enabled"
+        private const val PREFS = "island"
+        private const val KEY_TRIGGER_MODE = "trigger_mode"
+
+        /** Synchronous request result: false means the user has not granted overlay permission or start failed. */
+        fun setEnabled(context: Context, enabled: Boolean): Boolean {
+            if (!enabled) {
+                IslandStateBus.update { it.copy(floating = false, expanded = false) }
+                return runCatching { context.stopService(Intent(context, IslandOverlayService::class.java)); true }.getOrDefault(false)
+            }
+            if (!Settings.canDrawOverlays(context)) {
+                IslandStateBus.update { it.copy(floating = false, expanded = false, statusText = "请先授予悬浮窗权限") }
+                return false
+            }
+            return runCatching {
+                IslandStateBus.update { it.copy(floating = true) }
+                val intent = Intent(context, IslandOverlayService::class.java).putExtra(EXTRA_ENABLED, true)
+                context.startService(intent)
+                true
+            }.getOrElse {
+                IslandStateBus.update { it.copy(floating = false, expanded = false, statusText = "悬浮窗启动失败") }
+                false
+            }
+        }
+
+        /** Model/API-only trigger configuration; settings UI may bind this without duplicating policy. */
+        fun setTriggerMode(context: Context, mode: IslandTriggerMode) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TRIGGER_MODE, mode.storageValue).apply()
+            IslandStateBus.update { it.copy(triggerMode = mode, expanded = false) }
+            IslandStateBus.command(IslandCommand.SetTriggerMode(mode))
+        }
+
+        fun triggerMode(context: Context): IslandTriggerMode =
+            IslandTriggerMode.fromStorage(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_TRIGGER_MODE, null))
+    }
+}

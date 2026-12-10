@@ -43,6 +43,10 @@ class RvcAudioService : Service() {
             return START_NOT_STICKY
         }
         WhaleVcTileService.requestSync(this)
+        com.rvc.app.island.IslandStateBus.update { it.copy(engineRunning = true) }
+        if (getSharedPreferences("island", MODE_PRIVATE).getBoolean("enabled", false) && android.provider.Settings.canDrawOverlays(this)) {
+            com.rvc.app.island.IslandOverlayService.setEnabled(this, true)
+        }
         // Android 14+ 禁止后台重启 microphone FGS；使用 START_NOT_STICKY 防止被系统回收后后台自启抛 SecurityException
         return START_NOT_STICKY
     }
@@ -135,6 +139,7 @@ class RvcAudioService : Service() {
             nm.cancel(NOTIF_ID)
         }
         WhaleVcTileService.requestSync(this)
+        com.rvc.app.island.IslandStateBus.update { it.copy(engineRunning = false) }
         super.onDestroy()
     }
 

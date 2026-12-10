@@ -38,12 +38,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,9 +72,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.LinearProgressIndicator
+import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 
 /**
@@ -120,6 +127,52 @@ fun GlassSettingsScreen(
         if (uri != null) vm.importBaseModel(uri, importingBaseModelKind)
     }
     var showQnnLicense by remember { mutableStateOf(false) }
+    val settingsContext = androidx.compose.ui.platform.LocalContext.current
+    val themeStore = remember(settingsContext) { com.rvc.app.theme.CustomThemeStore(settingsContext) }
+    var customBackground by remember { mutableStateOf(themeStore.image() != null) }
+    var islandEnabled by remember { mutableStateOf(settingsContext.getSharedPreferences("island", 0).getBoolean("enabled", false) && android.provider.Settings.canDrawOverlays(settingsContext)) }
+    var islandTriggerMode by remember { mutableStateOf(com.rvc.app.island.IslandOverlayService.triggerMode(settingsContext)) }
+    var rootInputEnabled by remember { mutableStateOf(com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)) }
+    val rootInputStatus by com.rvc.app.hotkey.RootInputStatus.detail.collectAsState()
+    var enableIslandAfterPermission by remember { mutableStateOf(false) }
+    val islandPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val granted = android.provider.Settings.canDrawOverlays(settingsContext)
+        islandEnabled = granted && enableIslandAfterPermission
+        enableIslandAfterPermission = false
+        settingsContext.getSharedPreferences("island", 0).edit().putBoolean("enabled", islandEnabled).apply()
+        com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext, islandEnabled)
+    }
+    val photoImportScope = rememberCoroutineScope()
+    val blurDp by com.rvc.app.theme.CustomThemeStore.blurDp.collectAsState()
+    val overlayAlpha by com.rvc.app.theme.CustomThemeStore.overlayAlpha.collectAsState()
+    LaunchedEffect(rootInputStatus) {
+        rootInputEnabled = com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hotkeyEnabled by remember { mutableStateOf(false) }
+    fun refreshHotkeyEnabled() {
+        val enabled = android.provider.Settings.Secure.getString(settingsContext.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        hotkeyEnabled = enabled.split(':').mapNotNull { android.content.ComponentName.unflattenFromString(it) }.any {
+            it.packageName == settingsContext.packageName && it.className == com.rvc.app.hotkey.VolumeKeyService::class.java.name
+        }
+    }
+    DisposableEffect(lifecycleOwner, settingsContext) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) {
+            refreshHotkeyEnabled()
+            rootInputEnabled = com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)
+            islandEnabled = settingsContext.getSharedPreferences("island",0).getBoolean("enabled",false) && android.provider.Settings.canDrawOverlays(settingsContext)
+            islandTriggerMode = com.rvc.app.island.IslandOverlayService.triggerMode(settingsContext)
+        } }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) { refreshHotkeyEnabled() }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { settingsContext.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            photoImportScope.launch(kotlinx.coroutines.Dispatchers.IO) { themeStore.import(uri) }
+        }
+    }
     var advancedEngineOpen by remember { mutableStateOf(false) }
     var taps by remember { mutableIntStateOf(0) }
     // 【A3】无 journal 的孤立共享件备份：为空时整块不渲染，正常用户 0 视觉噪音。
@@ -342,16 +395,9 @@ fun GlassSettingsScreen(
                     last = true,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        text = if (qnnBusy) "下载中…" else if (qnnConsent) "下载 / 更新 QNN 组件" else "阅读许可并下载",
-                        onClick = { if (!qnnBusy) { if (qnnConsent) vm.acceptQnnLicenseAndDownload() else showQnnLicense = true } },
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        text = "删除组件",
-                        onClick = { if (!qnnBusy) vm.deleteQnnComponents() },
-                        modifier = Modifier.weight(1f),
-                    )
+                    GlassSmallActionButton(if (qnnBusy) "下载中…" else if (qnnConsent) "下载 / 更新 QNN 组件" else "阅读许可并下载",
+                        onClick={ if (!qnnBusy) { if (qnnConsent) vm.acceptQnnLicenseAndDownload() else showQnnLicense = true } }, modifier=Modifier.weight(1f))
+                    GlassSmallActionButton("删除组件", onClick={ if (!qnnBusy) vm.deleteQnnComponents() }, modifier=Modifier.weight(1f))
                 }
                 Text("QNN 仅在用户同意后从官方源按需下载；APK 不内置高通专有库。除 V75 外尚未真机验证。", fontSize = 10.5.sp, color = GlassPalette.Ink3)
                     }
@@ -378,13 +424,9 @@ fun GlassSettingsScreen(
                     fontSize = 13.sp,
                     color = GlassPalette.Primary,
                 )
-                TextButton(text = "不同意", onClick = { showQnnLicense = false }, modifier = Modifier.fillMaxWidth())
+                GlassActionButton("不同意", onClick = { showQnnLicense = false })
                 Spacer(Modifier.height(6.dp))
-                TextButton(
-                    text = "同意并下载",
-                    onClick = { showQnnLicense = false; vm.acceptQnnLicenseAndDownload() },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                GlassActionButton("同意并下载", primary=true, onClick = { showQnnLicense = false; vm.acceptQnnLicenseAndDownload() })
             }
         }
 
@@ -427,6 +469,69 @@ fun GlassSettingsScreen(
             HtmlSegmentedTheme(themeMode = themeMode, reduceMotion = motionOff) { mode ->
                 vm.setGlassThemeMode(mode)
             }
+            SectionLabel2("自定义照片主题")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassActionButton("选择照片", onClick = { photoPicker.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f))
+                GlassActionButton("恢复极光", onClick = { themeStore.clear(); customBackground = false }, modifier = Modifier.weight(1f))
+            }
+            Text("背景模糊 ${blurDp.toInt()}dp", fontSize=12.sp, color=GlassPalette.Ink2)
+            com.rvc.app.theme.PhotoThemeSlider(value=blurDp, valueRange=0f..25f, onValueChange=themeStore::setBlur)
+            Text("蒙层压暗 ${(overlayAlpha*100).toInt()}%", fontSize=12.sp, color=GlassPalette.Ink2)
+            com.rvc.app.theme.PhotoThemeSlider(value=overlayAlpha, valueRange=0f..1f, onValueChange=themeStore::setOverlay)
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                listOf(0xFFEC6A4A,0xFF5B8CFF,0xFFF27297,0xFFD56BFF,0xFF2FD3A6,0xFF1A1A22).forEach { color ->
+                    androidx.compose.foundation.layout.Box(Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(99.dp)).background(androidx.compose.ui.graphics.Color(color)).clickable {
+                        themeStore.setAccent(color.toInt())
+                        GlassPalette.setThemePrimary(androidx.compose.ui.graphics.Color(color))
+                    })
+                }
+            }
+            SettingsSwitchRow(title="灵动岛悬浮工作台", subtitle="悬浮窗授权后，随音频服务运行", checked=islandEnabled, onCheckedChange={ enabled ->
+                if (!enabled) {
+                    islandEnabled = false
+                    enableIslandAfterPermission = false
+                    settingsContext.getSharedPreferences("island",0).edit().putBoolean("enabled",false).apply()
+                    com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext,false)
+                } else if (android.provider.Settings.canDrawOverlays(settingsContext)) {
+                    islandEnabled = true
+                    settingsContext.getSharedPreferences("island",0).edit().putBoolean("enabled",true).apply()
+                    com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext,true)
+                } else {
+                    islandEnabled = false
+                    enableIslandAfterPermission = true
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${settingsContext.packageName}"))
+                    islandPermissionLauncher.launch(intent)
+                }
+            })
+            Text("灵动岛触发模式", fontSize=13.sp, color=GlassPalette.Ink2)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                M3EngineChoice(com.rvc.app.island.IslandTriggerMode.TOUCH_ONLY.storageValue, "仅手点", "触摸展开", islandTriggerMode.storageValue, { value ->
+                    islandTriggerMode = com.rvc.app.island.IslandTriggerMode.fromStorage(value)
+                    com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
+                }, Modifier.weight(1f))
+                M3EngineChoice(com.rvc.app.island.IslandTriggerMode.VOLUME_KEY_ONLY.storageValue, "仅音量键", "隐身盲操", islandTriggerMode.storageValue, { value ->
+                    islandTriggerMode = com.rvc.app.island.IslandTriggerMode.fromStorage(value)
+                    com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
+                }, Modifier.weight(1f))
+                M3EngineChoice(com.rvc.app.island.IslandTriggerMode.HYBRID.storageValue, "混合", "手点+音量键", islandTriggerMode.storageValue, { value ->
+                    islandTriggerMode = com.rvc.app.island.IslandTriggerMode.fromStorage(value)
+                    com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
+                }, Modifier.weight(1f))
+            }
+            SettingsSwitchRow(title="Root 免无障碍音量键监听（需 Root）", subtitle=rootInputStatus, checked=rootInputEnabled, onCheckedChange={ enabled ->
+                if (enabled) vm.refreshGuard()
+                val started = com.rvc.app.hotkey.RootInputService.setEnabled(settingsContext, enabled)
+                rootInputEnabled = enabled && started
+            })
+            val rootRouteStatus = when {
+                rootInputEnabled -> "Root通道已开启"
+                hotkeyEnabled -> "无障碍通道已开启"
+                else -> "音量键通道未开启"
+            }
+            Text("音量键通道：$rootRouteStatus", fontSize=11.sp, color=if (rootInputEnabled || hotkeyEnabled) GlassPalette.Ok else GlassPalette.Ink3)
+            SettingsSwitchRow(title="物理音量键盲操（可选）", subtitle="无障碍兜底 · 仅接收音量键，不读取屏幕", checked=hotkeyEnabled, onCheckedChange={
+                settingsContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            })
         } }
 
         // ===== 4. 设备摘要（极简硬件信息，仅保留真正需要一眼看清的项） =====
@@ -507,20 +612,12 @@ fun GlassSettingsScreen(
                         summary = "仅删除上次异常中断遗留的孤立共享件备份，不影响当前已安装的音色与运行模型。",
                         onDismissRequest = { confirmPurge = false },
                     ) {
-                        TextButton(
-                            text = "确认清理",
-                            onClick = {
-                                confirmPurge = false
-                                vm.purgeRetainedSharedTransactions()
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        GlassActionButton("确认清理", primary=true, onClick = {
+                            confirmPurge = false
+                            vm.purgeRetainedSharedTransactions()
+                        })
                         Spacer(Modifier.height(8.dp))
-                        TextButton(
-                            text = "取消",
-                            onClick = { confirmPurge = false },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        GlassActionButton("取消", onClick = { confirmPurge = false })
                     }
                 }
             }
@@ -685,10 +782,10 @@ private fun NativeBaseModelRow(
             modifier = Modifier.clip(GlassPalette.PillShape).background(if (ready) GlassPalette.okSoft() else GlassPalette.warnSoft()).padding(horizontal = 7.dp, vertical = 3.dp),
         )
         if (ready) {
-            TextButton(text = "重导", onClick = onImport)
+            GlassSmallActionButton("重导", onImport)
         } else {
-            TextButton(text = if (downloading) "处理中" else "下载", onClick = onDownload)
-            TextButton(text = "导入", onClick = onImport)
+            GlassSmallActionButton(if (downloading) "处理中" else "下载", onDownload)
+            GlassSmallActionButton("导入", onImport)
         }
     }
 }

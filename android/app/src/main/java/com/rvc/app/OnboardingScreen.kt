@@ -97,8 +97,7 @@ internal fun OnboardingScreen(
     }
     fun request(permission: RequiredPermission) {
         requestedPermission = permission
-        settingsPermissionPending = permission == RequiredPermission.BACKGROUND_UNRESTRICTED ||
-            (permission == RequiredPermission.ALL_FILES && Build.VERSION.SDK_INT >= 33)
+        settingsPermissionPending = PermissionSettingsPolicy.requiresResume(permission, Build.VERSION.SDK_INT)
         when (permission) {
             RequiredPermission.MICROPHONE -> micLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
             RequiredPermission.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= 33) notificationLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS) else finishRuntimePermission(permission, true)
@@ -114,6 +113,7 @@ internal fun OnboardingScreen(
                     openSystemIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
                 }
             }
+            RequiredPermission.OVERLAY -> openSystemIntent(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
         }
     }
     fun nextPermission() {
@@ -138,11 +138,12 @@ internal fun OnboardingScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("进入鲸变前 · 权限准备", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = GlassPalette.Ink)
-        Text("完成 4 项必选权限后即可进入。麦克风用于实时变声；其余权限帮助导入本地模型并保障后台运行。", fontSize = 13.sp, color = GlassPalette.Ink2)
+        Text("完成 5 项必选权限后即可进入。麦克风用于实时变声；其余权限帮助导入本地模型、保障后台运行并启用悬浮工作台。", fontSize = 13.sp, color = GlassPalette.Ink2)
         PermissionRow("麦克风权限", "实时变声采集必需", snapshot.microphone, "去授权") { request(RequiredPermission.MICROPHONE) }
         PermissionRow("全部文件访问", "读取/导入 .pth、.index 与角色目录必需", snapshot.allFiles, "去授权") { request(RequiredPermission.ALL_FILES) }
         PermissionRow("后台无限制", "忽略电池优化，降低 HyperOS/MIUI 后台中断风险", snapshot.backgroundUnrestricted, "去设置") { request(RequiredPermission.BACKGROUND_UNRESTRICTED) }
         PermissionRow("常驻通知", "前台服务保活与通知栏停止入口必需", snapshot.notifications, "去授权") { request(RequiredPermission.NOTIFICATIONS) }
+        PermissionRow("悬浮窗权限", "灵动岛需要显示在其他应用上层", snapshot.overlay, "去授权") { request(RequiredPermission.OVERLAY) }
         Text("推荐设置（可选）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = GlassPalette.Ink, modifier = Modifier.padding(top = 8.dp))
         PermissionRow("应用内更新安装", "允许安装已校验的应用内更新", optionalInstallGranted, "去设置", optional = true) {
             if (Build.VERSION.SDK_INT >= 26) openSystemIntent(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
@@ -150,19 +151,12 @@ internal fun OnboardingScreen(
         PermissionRow("应用权限与后台自启动", "可在系统应用信息中补充自启动、后台弹出等厂商选项", true, "打开", optional = true) {
             openSystemIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
         }
-        TextButton(
-            text = "一键逐项授权${if (missing > 0) "（还差 $missing 项）" else "（已完成）"}",
-            onClick = {
+        GlassActionButton("一键逐项授权${if (missing > 0) "（还差 $missing 项）" else "（已完成）"}", primary=true, onClick = {
                 automaticAuthorization = true
                 nextPermission()
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        TextButton(
-            text = if (missing == 0) "进入鲸变" else "还差 $missing 项必选权限未授权",
-            onClick = { if (snapshot.allRequiredGranted()) onDone() },
-            modifier = Modifier.fillMaxWidth(),
-        )
+            }, modifier = Modifier.fillMaxWidth())
+        GlassActionButton(if (missing == 0) "进入鲸变" else "还差 $missing 项必选权限未授权", primary=true,
+            onClick = { if (snapshot.allRequiredGranted()) onDone() }, modifier = Modifier.fillMaxWidth())
         Text("所有权限均由系统弹窗/设置页授予；可选项不会阻断使用。", fontSize = 11.sp, color = GlassPalette.Ink3)
     }
 }
@@ -187,6 +181,6 @@ private fun PermissionRow(
             Text(subtitle, fontSize = 11.sp, color = GlassPalette.Ink3)
         }
         Text(if (granted) "✓ 已授权" else if (optional) "可选" else "待授权", fontSize = 10.5.sp, color = if (granted) GlassPalette.Ok else GlassPalette.Warn)
-        if (!granted || optional) TextButton(text = action, onClick = onClick)
+        if (!granted || optional) GlassSmallActionButton(action, onClick)
     }
 }

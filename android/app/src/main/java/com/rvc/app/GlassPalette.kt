@@ -88,6 +88,10 @@ object GlassPalette {
     var Accent: Color by mutableStateOf(Color(0xFFFF5A3C))
         private set
 
+    private var themePrimaryOverride: Color? = null
+    fun setThemePrimary(color: Color) { themePrimaryOverride = color; Primary = color }
+    fun clearThemePrimaryOverride() { themePrimaryOverride = null }
+
     fun updateAccent(color: Color) {
         Accent = color
     }
@@ -166,6 +170,7 @@ object GlassPalette {
                     Primary = Color(0xFFDF8556); Info = Color(0xFF8CA4D4)
                 }
             }
+            themePrimaryOverride?.let { Primary = it }
         }
     }
 
