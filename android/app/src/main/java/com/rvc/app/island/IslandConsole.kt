@@ -5,6 +5,8 @@
 package com.rvc.app.island
 
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,15 +21,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.dp
@@ -41,14 +51,21 @@ import top.yukonga.miuix.kmp.basic.Text
 fun IslandConsole(onCommand: (IslandCommand) -> Unit = IslandStateBus::command) {
     val state by IslandStateBus.snapshot.collectAsState()
     val shape = RoundedCornerShape(28.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(GlassPalette.Surface.copy(alpha=.94f))
+    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 6.dp).clip(shape).background(GlassPalette.Surface.copy(alpha=.94f))
         .border(1.dp, GlassPalette.LineStrong, shape).padding(12.dp), verticalArrangement=Arrangement.spacedBy(9.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
             val dot = when { state.bypass -> Color(0xFFFFA43A); state.engineRunning -> Color(0xFF58D68D); else -> GlassPalette.Ink3 }
             Box(Modifier.padding(end=7.dp).clip(RoundedCornerShape(99.dp)).background(dot).padding(4.dp))
-            Text("${state.voiceName} · ${state.statusText}", fontSize=12.sp, color=GlassPalette.Ink)
-            androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-            Text("收起", fontSize=12.sp, color=GlassPalette.Primary, modifier=Modifier.clickable { onCommand(IslandCommand.SetExpanded(false)) }.padding(5.dp))
+            Text(
+                "${state.voiceName} · ${state.statusText}",
+                fontSize=12.sp,
+                color=GlassPalette.Ink,
+                modifier=Modifier.weight(1f),
+                maxLines=1,
+                overflow=TextOverflow.Ellipsis,
+            )
+            Text("收起", fontSize=12.sp, color=GlassPalette.Primary, maxLines=1, softWrap=false,
+                modifier=Modifier.clickable { onCommand(IslandCommand.SetExpanded(false)) }.padding(5.dp))
         }
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             ActionPill(if(state.engineRunning) "停止变声" else "启动变声") { onCommand(IslandCommand.ToggleEngine) }
@@ -86,13 +103,30 @@ fun IslandCollapsedCapsule(
     val state by IslandStateBus.snapshot.collectAsState()
     val shape = RoundedCornerShape(30.dp)
     val touchSlop = LocalViewConfiguration.current.touchSlop
+    var lastInteraction by remember { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
+    var autoFaded by remember { mutableStateOf(false) }
+    LaunchedEffect(microDot, lastInteraction, state.voiceName, state.statusText, state.engineRunning, state.bypass, state.expanded) {
+        autoFaded = false
+        if (!microDot && !state.expanded) {
+            kotlinx.coroutines.delay(IslandRestingAlphaPolicy.IDLE_DELAY_MS)
+            if (android.os.SystemClock.uptimeMillis() - lastInteraction >= IslandRestingAlphaPolicy.IDLE_DELAY_MS) autoFaded = true
+        }
+    }
+    val restingAlpha by animateFloatAsState(
+        targetValue = IslandRestingAlphaPolicy.targetAlpha(state.expanded, microDot, if (autoFaded) IslandRestingAlphaPolicy.IDLE_DELAY_MS else 0L),
+        animationSpec = tween(durationMillis = 220),
+        label = "island-resting-alpha",
+    )
     Row(
         Modifier.clip(shape)
+            .graphicsLayer { alpha = restingAlpha }
             .background(Color(0xF00E1015))
             .border(1.dp, Color.White.copy(alpha = .18f), shape)
             .pointerInput(state.triggerMode, microDot, touchSlop) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    lastInteraction = android.os.SystemClock.uptimeMillis()
+                    autoFaded = false
                     var dragging = false
                     var pointerId = down.id
                     while (true) {
@@ -101,11 +135,17 @@ fun IslandCollapsedCapsule(
                             ?: event.changes.firstOrNull { it.pressed }?.also { pointerId = it.id }
                             ?: break
                         if (!change.pressed) {
+                            lastInteraction = android.os.SystemClock.uptimeMillis()
+                            autoFaded = false
                             if (dragging) onDragEnd()
                             else if (!microDot && IslandTriggerPolicy.acceptsTouch(state.triggerMode)) {
                                 onCommand(IslandCommand.TriggerToggle(IslandTriggerSource.TOUCH))
                             }
                             break
+                        }
+                        if (change.pressed) {
+                            lastInteraction = android.os.SystemClock.uptimeMillis()
+                            autoFaded = false
                         }
                         val dx = change.position.x - down.position.x
                         val dy = change.position.y - down.position.y

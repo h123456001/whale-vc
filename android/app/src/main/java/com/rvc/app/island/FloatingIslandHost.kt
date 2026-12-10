@@ -67,11 +67,12 @@ internal class FloatingIslandHost(private val context: Context) {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 if (IslandStateBus.snapshot.value.triggerMode == IslandTriggerMode.VOLUME_KEY_ONLY) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) fitInsetsTypes = 0
             x = collapsedAnchor.x
             y = collapsedAnchor.y
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -95,13 +96,19 @@ internal class FloatingIslandHost(private val context: Context) {
                 )
             }
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                if (!anchorWasPersisted && !userMovedSinceShow && !IslandStateBus.snapshot.value.expanded && v.width > 0 && v.rootWindowInsets != null) {
-                    collapsedAnchor = initialAnchor(v.width)
+                if (!anchorWasPersisted && !userMovedSinceShow && !IslandStateBus.snapshot.value.expanded && v.width > 0) {
+                    val mode = IslandStateBus.snapshot.value.triggerMode
+                    collapsedAnchor = initialAnchor(collapsedWidthPx(mode))
                     lp.x = collapsedAnchor.x
                     lp.y = collapsedAnchor.y
                     runCatching { wm.updateViewLayout(v, lp) }
-                    anchorWasPersisted = true
                 }
+            }
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE && IslandStateBus.snapshot.value.expanded) {
+                    IslandStateBus.command(IslandCommand.SetExpanded(false))
+                    true
+                } else false
             }
         }
         return try {
@@ -128,6 +135,16 @@ internal class FloatingIslandHost(private val context: Context) {
         }
     }
 
+    fun onConfigurationChanged() {
+        initialCutout = displayCutoutBeforeAttach()
+        val mode = IslandStateBus.snapshot.value.triggerMode
+        val width = collapsedWidthPx(mode)
+        collapsedAnchor = initialAnchor(width)
+        anchorWasPersisted = true
+        persistCollapsedAnchor()
+        relayoutForExpanded(IslandStateBus.snapshot.value.expanded)
+    }
+
     /** Resize/reposition without mutating the persisted collapsed anchor. */
     fun relayoutForExpanded(expanded: Boolean): Boolean {
         val v = view ?: return false
@@ -143,15 +160,21 @@ internal class FloatingIslandHost(private val context: Context) {
             persistCollapsedAnchor()
         }
         laidOutTriggerMode = mode
-        val placement = IslandWindowPolicy.forMode(expanded, mode, collapsedAnchor)
-        val width = if (placement.width == IslandWindowPolicy.Width.MATCH_PARENT) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT
+        val placement = IslandWindowPolicy.forMode(
+            expanded, mode, collapsedAnchor, displayWidthPx(), context.resources.displayMetrics.density,
+        )
+        val width = when (placement.width) {
+            IslandWindowPolicy.Width.MATCH_PARENT -> WindowManager.LayoutParams.MATCH_PARENT
+            IslandWindowPolicy.Width.WRAP_CONTENT -> WindowManager.LayoutParams.WRAP_CONTENT
+            IslandWindowPolicy.Width.FIXED -> placement.explicitWidthPx ?: IslandWindowPolicy.expandedWidthPx(displayWidthPx(), context.resources.displayMetrics.density)
+        }
         val height = WindowManager.LayoutParams.WRAP_CONTENT
         if (lp.width == width && lp.height == height && lp.x == placement.x && lp.y == placement.y &&
             lp.flags == IslandWindowPolicy.islandFlags(expanded, mode)) return true
         lp.width = width
         lp.height = height
         lp.gravity = Gravity.TOP or Gravity.START
-        lp.flags = IslandWindowPolicy.islandFlags(expanded, IslandStateBus.snapshot.value.triggerMode)
+        lp.flags = IslandWindowPolicy.islandFlags(expanded, mode)
         lp.x = placement.x
         lp.y = placement.y
         return runCatching { wm.updateViewLayout(v, lp); true }.getOrElse { false }

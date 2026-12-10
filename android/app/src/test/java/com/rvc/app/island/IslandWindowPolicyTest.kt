@@ -17,7 +17,7 @@ class IslandWindowPolicyTest {
     @Test fun collapseRestoresExactCollapsedAnchorAfterExpansion() {
         val original=CutoutAnchorCalculator.AnchorPx(301,19)
         val expand=IslandWindowPolicy.forExpanded(true,original)
-        assertEquals(0,expand.x)
+        assertEquals(IslandWindowPolicy.Placement(IslandWindowPolicy.Width.MATCH_PARENT,0,19),expand)
         assertEquals(original,run { IslandWindowPolicy.forExpanded(false,original).let { CutoutAnchorCalculator.AnchorPx(it.x,it.y) } })
     }
     @Test fun volumeOnlyCollapsedIsEightDpMicroDotAndNotTouchableButExpandedRestoresTouch() {
@@ -30,6 +30,31 @@ class IslandWindowPolicyTest {
         assertEquals(IslandWindowPolicy.Width.MATCH_PARENT,expanded.width)
     }
 
+    @Test fun expandedWindowFillsAnyDisplayAtOrNarrowerThan420Dp() {
+        val phone = IslandWindowPolicy.forMode(true, IslandTriggerMode.HYBRID, CutoutAnchorCalculator.AnchorPx(0,6), displayWidthPx=400, density=1f)
+        assertEquals(IslandWindowPolicy.Width.MATCH_PARENT, phone.width)
+        assertEquals(0, phone.x)
+        assertEquals(400, phone.explicitWidthPx)
+    }
+
+    @Test fun expandedWindowCapsAt420DpAndCentersOnWideTabletOrLandscape() {
+        val tablet = IslandWindowPolicy.forMode(true, IslandTriggerMode.HYBRID, CutoutAnchorCalculator.AnchorPx(0,6), displayWidthPx=1200, density=2f)
+        assertEquals(IslandWindowPolicy.Width.FIXED, tablet.width)
+        assertEquals(840, tablet.explicitWidthPx)
+        assertEquals(180, tablet.x)
+        val landscape = IslandWindowPolicy.forMode(true, IslandTriggerMode.TOUCH_ONLY, CutoutAnchorCalculator.AnchorPx(0,8), displayWidthPx=2400, density=3f)
+        assertEquals(1260, landscape.explicitWidthPx)
+        assertEquals(570, landscape.x)
+    }
+
+    @Test fun expandedCardWidthNeverExceedsDisplay() {
+        for (width in listOf(1, 120, 400, 800, 1800)) {
+            val placement=IslandWindowPolicy.forMode(true,IslandTriggerMode.HYBRID,CutoutAnchorCalculator.AnchorPx(0,0),width,2f)
+            assertTrue(placement.explicitWidthPx!! <= width)
+            assertTrue(placement.x >= 0)
+            assertTrue(placement.x + placement.explicitWidthPx <= width)
+        }
+    }
     @Test fun touchAndHybridCollapsedModesRemainTouchableAndNotMicroDots() {
         for(mode in listOf(IslandTriggerMode.TOUCH_ONLY,IslandTriggerMode.HYBRID)) {
             val placement=IslandWindowPolicy.forMode(false,mode,CutoutAnchorCalculator.AnchorPx(1,6))

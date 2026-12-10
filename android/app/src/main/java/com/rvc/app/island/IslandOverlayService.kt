@@ -7,6 +7,7 @@ package com.rvc.app.island
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.IBinder
 import android.provider.Settings
 import com.rvc.app.RvcAudioService
@@ -116,6 +117,11 @@ class IslandOverlayService : Service() {
         } else {
             host?.relayoutForExpanded(state.expanded)
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        host?.onConfigurationChanged()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

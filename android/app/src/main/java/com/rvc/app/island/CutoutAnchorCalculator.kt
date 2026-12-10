@@ -31,7 +31,7 @@ object CutoutAnchorCalculator {
         val targetRect = topRects.minByOrNull { abs(it.centerX - screenCenter) }
         val targetCenter = targetRect?.centerX ?: screenCenter
         val x = (targetCenter - pillWidth / 2f).toInt().coerceIn(0, (displayWidth - pillWidth).coerceAtLeast(0))
-        val safeY = maxOf(targetRect?.bottom ?: 0, fallbackTopPx, 0)
+        val safeY = maxOf(targetRect?.top ?: 0, fallbackTopPx, 0)
         return AnchorPx(x, safeY)
     }
 
@@ -42,7 +42,7 @@ object CutoutAnchorCalculator {
             y.coerceIn(0, (displayHeightPx - pillHeightPx).coerceAtLeast(0)),
         )
 
-    /** A release in the top magnet band returns the capsule to the cutout-centered anchor. */
+    /** Cutout-related areas are in display coordinates; anchor on the cutout top edge. */
     fun magnetToTopCutout(
         candidate: AnchorPx,
         displayWidthPx: Int,

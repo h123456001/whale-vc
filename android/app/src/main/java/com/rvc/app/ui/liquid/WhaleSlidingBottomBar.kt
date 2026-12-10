@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -108,7 +109,7 @@ fun WhaleSlidingBottomBar(
         val targetX = itemWidth * settled + 3.dp
         val animatedX by animateDpAsState(
             targetValue = targetX,
-            animationSpec = spring(dampingRatio = .72f, stiffness = 480f),
+            animationSpec = spring(dampingRatio = .78f, stiffness = 680f),
             label = "whale-liquid-snap",
         )
         val x = if (dragging && !dragFraction.isNaN()) maxWidth * (dragFraction / count) + 3.dp else animatedX
@@ -121,7 +122,9 @@ fun WhaleSlidingBottomBar(
                 .padding(vertical = 5.dp)
                 .fillMaxSize()
                 .graphicsLayer { this.scaleX = scaleX; this.scaleY = scaleY }
+                .then(if (GlassPalette.themeMode == "light") Modifier.shadow(1.dp, RoundedCornerShape(28.dp), ambientColor = Color.Black.copy(alpha = .10f), spotColor = Color.Black.copy(alpha = .14f)) else Modifier)
                 .clip(RoundedCornerShape(28.dp))
+                .then(if (GlassPalette.themeMode == "light") Modifier.border(1.dp, Color.White.copy(alpha = .72f), RoundedCornerShape(28.dp)) else Modifier)
                 .drawBackdrop(
                     backdrop = backdrop,
                     shape = { RoundedCornerShape(32.dp) },
