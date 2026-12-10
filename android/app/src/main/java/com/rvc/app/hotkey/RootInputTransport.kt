@@ -98,6 +98,13 @@ object RootAccessibilityArbiter {
     fun accessibilityMayHandle(): Boolean = !rootActive
 }
 
+internal object RootProcessCleanup {
+    fun destroyAndWait(process: Process, waitMillis: Long = 150L) {
+        runCatching { process.destroyForcibly() }
+        runCatching { process.waitFor(waitMillis.coerceAtLeast(0L), java.util.concurrent.TimeUnit.MILLISECONDS) }
+    }
+}
+
 /** Owns su cat process, event pump, monotonic anchor and long-press timer. Start/stop must be called off UI. */
 class RootInputTransport(
     private val onCommand: (VolumeKeyStateMachine.Command) -> Unit,
@@ -140,7 +147,7 @@ class RootInputTransport(
             RootAccessibilityArbiter.rootStopped()
             onState(false, "Root音量键监听已停止")
         }
-        children.forEach { runCatching { it.destroyForcibly() } }
+        children.forEach { RootProcessCleanup.destroyAndWait(it) }
         readers.forEach { thread ->
             thread.interrupt()
             if (thread !== Thread.currentThread()) runCatching { thread.join(750) }
@@ -204,7 +211,7 @@ class RootInputTransport(
             failure = "Root输入初始化失败，请检查KernelSU授权"
         } finally {
             val children = processes.toList(); processes.clear()
-            children.forEach { runCatching { it.destroyForcibly() } }
+            children.forEach { RootProcessCleanup.destroyAndWait(it) }
             synchronized(lock) {
                 timer?.shutdownNow(); timer = null
                 longPressFuture = null
@@ -224,6 +231,7 @@ class RootInputTransport(
             var child: Process? = null
             try {
                 child = ProcessBuilder(su, "-c", "unset LD_LIBRARY_PATH LD_PRELOAD LD_DEBUG 2>/dev/null; $command").redirectErrorStream(true).start()
+                processes += child
                 val captured = java.io.ByteArrayOutputStream()
                 child.inputStream.use { input ->
                     val buffer = ByteArray(4096)
@@ -241,8 +249,13 @@ class RootInputTransport(
                 val output = captured.toString(Charsets.UTF_8.name())
                 val rc = child.waitFor()
                 if (rc == 0) return rc to output
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
             } catch (_: Throwable) {
-                runCatching { child?.destroyForcibly() }
+                child?.let(RootProcessCleanup::destroyAndWait)
+            } finally {
+                child?.let { processes.remove(it) }
             }
         }
         return null
@@ -255,9 +268,9 @@ class RootInputTransport(
                 child = Runtime.getRuntime().exec(arrayOf(su, "-c", "unset LD_LIBRARY_PATH LD_PRELOAD LD_DEBUG 2>/dev/null; cat $eventPath"))
                 val rc = child.waitForReadyOrExit(150)
                 if (rc == 0) return child
-                child.destroyForcibly()
+                RootProcessCleanup.destroyAndWait(child)
             } catch (_: Throwable) {
-                runCatching { child?.destroyForcibly() }
+                child?.let(RootProcessCleanup::destroyAndWait)
             }
         }
         return null

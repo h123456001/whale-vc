@@ -132,8 +132,8 @@ fun GlassSettingsScreen(
     var customBackground by remember { mutableStateOf(themeStore.image() != null) }
     var islandEnabled by remember { mutableStateOf(settingsContext.getSharedPreferences("island", 0).getBoolean("enabled", false) && android.provider.Settings.canDrawOverlays(settingsContext)) }
     var islandTriggerMode by remember { mutableStateOf(com.rvc.app.island.IslandOverlayService.triggerMode(settingsContext)) }
-    var rootInputEnabled by remember { mutableStateOf(com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)) }
-    val rootInputStatus by com.rvc.app.hotkey.RootInputStatus.detail.collectAsState()
+    var volumeArbiterEnabled by remember { mutableStateOf(com.rvc.app.hotkey.VolumeKeyTransportController.isEnabled(settingsContext)) }
+    val volumeArbiterStatus by com.rvc.app.hotkey.VolumeKeyTransportController.status.collectAsState()
     var enableIslandAfterPermission by remember { mutableStateOf(false) }
     val islandPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val granted = android.provider.Settings.canDrawOverlays(settingsContext)
@@ -145,9 +145,6 @@ fun GlassSettingsScreen(
     val photoImportScope = rememberCoroutineScope()
     val blurDp by com.rvc.app.theme.CustomThemeStore.blurDp.collectAsState()
     val overlayAlpha by com.rvc.app.theme.CustomThemeStore.overlayAlpha.collectAsState()
-    LaunchedEffect(rootInputStatus) {
-        rootInputEnabled = com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)
-    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var hotkeyEnabled by remember { mutableStateOf(false) }
     fun refreshHotkeyEnabled() {
@@ -159,7 +156,8 @@ fun GlassSettingsScreen(
     DisposableEffect(lifecycleOwner, settingsContext) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) {
             refreshHotkeyEnabled()
-            rootInputEnabled = com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)
+            volumeArbiterEnabled = com.rvc.app.hotkey.VolumeKeyTransportController.isEnabled(settingsContext)
+            if (volumeArbiterEnabled) com.rvc.app.hotkey.VolumeKeyTransportController.refreshAccessibility(settingsContext)
             islandEnabled = settingsContext.getSharedPreferences("island",0).getBoolean("enabled",false) && android.provider.Settings.canDrawOverlays(settingsContext)
             islandTriggerMode = com.rvc.app.island.IslandOverlayService.triggerMode(settingsContext)
         } }
@@ -517,18 +515,26 @@ fun GlassSettingsScreen(
                     com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
                 }, Modifier.weight(1f))
             }
-            SettingsSwitchRow(title="Root 免无障碍音量键监听（需 Root）", subtitle=rootInputStatus, checked=rootInputEnabled, onCheckedChange={ enabled ->
-                if (enabled) vm.refreshGuard()
-                val started = com.rvc.app.hotkey.RootInputService.setEnabled(settingsContext, enabled)
-                rootInputEnabled = enabled && started
-            })
-            val rootRouteStatus = when {
-                rootInputEnabled -> "Root通道已开启"
-                hotkeyEnabled -> "无障碍通道已开启"
-                else -> "音量键通道未开启"
+            SettingsSwitchRow(
+                title = "音量键三级仲裁（默认关闭）",
+                subtitle = volumeArbiterStatus,
+                checked = volumeArbiterEnabled,
+                onCheckedChange = { enabled ->
+                    if (enabled) vm.refreshGuard()
+                    volumeArbiterEnabled = enabled
+                    com.rvc.app.hotkey.VolumeKeyTransportController.enable(settingsContext, enabled)
+                },
+            )
+            val activeChannel = com.rvc.app.hotkey.VolumeKeyTransportController.arbiter.activeChannel()
+            val rootRouteStatus = when (activeChannel) {
+                com.rvc.app.hotkey.VolumeKeyTransportArbiter.Channel.ROOT -> "ROOT"
+                com.rvc.app.hotkey.VolumeKeyTransportArbiter.Channel.SHIZUKU -> "Shizuku"
+                com.rvc.app.hotkey.VolumeKeyTransportArbiter.Channel.ACCESSIBILITY -> "无障碍"
+                null -> "未激活"
             }
-            Text("音量键通道：$rootRouteStatus", fontSize=11.sp, color=if (rootInputEnabled || hotkeyEnabled) GlassPalette.Ok else GlassPalette.Ink3)
-            SettingsSwitchRow(title="物理音量键盲操（可选）", subtitle="无障碍兜底 · 仅接收音量键，不读取屏幕", checked=hotkeyEnabled, onCheckedChange={
+            Text("当前唯一音量键通道：$rootRouteStatus", fontSize=11.sp, color=if (activeChannel != null) GlassPalette.Ok else GlassPalette.Ink3)
+            Text("隐私：仅读取 EV_KEY 音量上/下键 code 114/115；其他事件在源头丢弃，repeat 不转发、不记录、不落盘。无障碍通道不读取屏幕内容。", fontSize=10.5.sp, color=GlassPalette.Ink3)
+            SettingsSwitchRow(title="零读屏无障碍后备（仅手动授权）", subtitle=if (hotkeyEnabled) "系统无障碍已开启" else "仅当 Root 与 Shizuku 不可用时接管", checked=hotkeyEnabled, onCheckedChange={
                 settingsContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
             })
         } }

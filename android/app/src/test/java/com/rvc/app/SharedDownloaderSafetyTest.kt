@@ -13,6 +13,20 @@ import org.junit.Test
 
 class SharedDownloaderSafetyTest {
     @Test
+    fun staleRangeBindingCleansAllFourHistoricalSegments() {
+        val dir = tempDir("stale-segments")
+        try {
+            val part = File(dir, "voice.pth.part").apply { writeText("old") }
+            val meta = File(dir, "voice.pth.part-source").apply { writeText("old-binding") }
+            val allSegments = (0..3).map { File(dir, "voice.pth.seg$it").apply { writeText("segment-$it") } }
+            assertTrue(SharedDownloader.clearStaleRangeState("old", "new", part, meta, allSegments.take(2)))
+            assertFalse(part.exists())
+            assertFalse(meta.exists())
+            assertTrue("changed binding must clean every historical segment", allSegments.none { it.exists() })
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
     fun rejectsCleartextAndCredentialBearingMirrorUrls() {
         assertNull(SharedDownloader.validateHttpsSource("bad", "http://example.com/file"))
         assertNull(SharedDownloader.validateHttpsSource("bad", "https://user:pw@example.com/file"))

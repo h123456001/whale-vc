@@ -309,7 +309,7 @@ object Catalog {
                 val indexRate = rawIndexRate?.takeIf { it.isFinite() && it in 0f..1f } ?: 0.75f
                 val rawArtifact = o.optString("artifact", "pth").trim().lowercase()
                 val artifact = rawArtifact.takeIf { it == "pth" || it == "qdq" } ?: "pth"
-                val roleLicense = o.optString("license").trim().ifEmpty { null }
+                val roleLicense = if (o.isNull("license")) null else o.optString("license").trim().ifEmpty { null }
                 roles.add(RoleEntry(
                     id = o.optString("id"),
                     name = o.optString("name"),

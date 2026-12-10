@@ -1,0 +1,267 @@
+/* Copyright (C) 2026 WhaleVC contributors; SPDX-License-Identifier: GPL-3.0-only */
+package com.rvc.app.hotkey
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.os.Binder
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Parcel
+import com.rvc.app.BuildConfig
+import com.rvc.app.inject.WhaleShizukuLauncher
+import com.rvc.app.island.IslandCommand
+import com.rvc.app.island.IslandStateBus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import rikka.shizuku.Shizuku
+import java.util.concurrent.atomic.AtomicLong
+
+/** Shizuku UserService transport. It uses bindUserService/IUserService Binder only, never newProcess. */
+object ShizukuVolumeKeyTransport {
+    private const val TAG = "WhaleVolumeKey"
+    private val main = Handler(Looper.getMainLooper())
+    private val ids = AtomicLong()
+    @Volatile private var service: IBinder? = null
+    @Volatile private var boundContext: Context? = null
+    @Volatile private var connection: ServiceConnection? = null
+    @Volatile private var active = false
+    private val machine = VolumeKeyStateMachine()
+    private val machineLock = Any()
+    private val callback = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code != VolumeKeyUserService.TX_EVENT || !active) return false
+            val keyCode = data.readInt()
+            val value = data.readInt()
+            val eventUptime = data.readLong()
+            val channel = VolumeKeyTransportArbiter.Channel.SHIZUKU
+            if (!VolumeKeyTransportController.arbiter.accepts(channel, VolumeKeyTransportArbiter.KeyEvent(keyCode, value))) return true
+            val key = when (keyCode) {
+                VolumeKeyTransportArbiter.KEY_VOLUME_DOWN -> VolumeKeyStateMachine.Key.VOLUME_DOWN
+                VolumeKeyTransportArbiter.KEY_VOLUME_UP -> VolumeKeyStateMachine.Key.VOLUME_UP
+                else -> return true
+            }
+            val action = if (value == VolumeKeyUserService.VALUE_PRESS) VolumeKeyStateMachine.Action.DOWN else VolumeKeyStateMachine.Action.UP
+            val command = synchronized(machineLock) {
+                val wasDown = machine.isDown()
+                val result = machine.onEvent(key, action, eventUptime)
+                if (machine.shouldScheduleLongPress(wasDown, key, action, result)) {
+                    main.removeCallbacks(longPress)
+                    main.postDelayed(longPress, 500L)
+                } else if (key == VolumeKeyStateMachine.Key.VOLUME_DOWN && action == VolumeKeyStateMachine.Action.UP && wasDown) {
+                    main.removeCallbacks(longPress)
+                }
+                result.command
+            }
+            command?.let(::dispatch)
+            return true
+        }
+    }
+    private val longPress = Runnable {
+        if (VolumeKeyTransportController.arbiter.activeChannel() == VolumeKeyTransportArbiter.Channel.SHIZUKU) {
+            val command = synchronized(machineLock) { machine.onLongPress(android.os.SystemClock.uptimeMillis()).command }
+            command?.let(::dispatch)
+        }
+    }
+    private fun dispatch(command: VolumeKeyStateMachine.Command) {
+        IslandStateBus.command(when (command) {
+            VolumeKeyStateMachine.Command.ToggleExpand -> IslandCommand.TriggerToggle(com.rvc.app.island.IslandTriggerSource.VOLUME_KEY)
+            VolumeKeyStateMachine.Command.ToggleBypass -> IslandCommand.ToggleBypass
+        })
+    }
+
+    fun start(context: Context, callbackResult: (Boolean, String) -> Unit) {
+        stop()
+        val ctx = context.applicationContext
+        if (!runCatching { WhaleShizukuLauncher.shizukuPermitted(ctx) }.getOrDefault(false)) {
+            callbackResult(false, "Shizuku 未运行或尚未授予鲸变权限")
+            return
+        }
+        val id = ids.incrementAndGet()
+        val once = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finish(ok: Boolean, message: String) {
+            if (ids.get() != id || !once.compareAndSet(false, true)) return
+            if (!ok) stop() else active = true
+            callbackResult(ok, message)
+        }
+        val args = Shizuku.UserServiceArgs(ComponentName(ctx, VolumeKeyUserService::class.java))
+            .daemon(false).processNameSuffix("volume-key").debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                if (ids.get() != id) {
+                    runCatching { Shizuku.unbindUserService(args, this, true) }
+                    return
+                }
+                if (binder == null) { finish(false, "Shizuku 服务已过期"); return }
+                service = binder
+                boundContext = ctx
+                connection = this
+                val probeTask = Runnable {
+                    val result = runCatching {
+                        val request = Parcel.obtain(); val response = Parcel.obtain()
+                        try {
+                            request.writeStrongBinder(callback)
+                            check(binder.transact(VolumeKeyUserService.TX_START, request, response, 0)) { "UserService 未接收探测请求" }
+                            response.readException()
+                            Triple(response.readInt() != 0, response.readInt() != 0, response.readInt())
+                        } finally { request.recycle(); response.recycle() }
+                    }.getOrNull()
+                    if (result == null || result.third <= 0) {
+                        finish(false, "Shizuku 无可读音量键 event 节点（已静默降级）")
+                    } else {
+                        val (inputGroup, shellDomain, count) = result
+                        finish(true, "Shizuku 已接管 · V-01 input=${if (inputGroup) "yes" else "no"} · V-02 shell=${if (shellDomain) "yes" else "no"} · V-03 nodes=$count")
+                    }
+                }
+                Thread(probeTask, "whale-shizuku-volume-probe").apply { isDaemon = true; start() }
+            }
+            override fun onServiceDisconnected(name: ComponentName?) {
+                active = false
+                synchronized(machineLock) { machine.reset() }
+                if (VolumeKeyTransportController.arbiter.state() == VolumeKeyTransportArbiter.State.ACTIVE_SHIZUKU) {
+                    VolumeKeyTransportController.onShizukuLost(ctx)
+                }
+            }
+        }
+        connection = conn
+        boundContext = ctx
+        main.postDelayed({ if (!once.get()) finish(false, "Shizuku UserService 探测超过 2 秒（已静默降级）") }, VolumeKeyTransportArbiter.SHIZUKU_PROBE_TIMEOUT_MS)
+        val bindTask = Runnable {
+            val bindError = runCatching { Shizuku.bindUserService(args, conn) }.exceptionOrNull()
+            if (ids.get() != id) {
+                runCatching { Shizuku.unbindUserService(args, conn, true) }
+            } else if (bindError != null) {
+                finish(false, "Shizuku bind 失败（已静默降级）")
+            }
+        }
+        Thread(bindTask, "whale-shizuku-volume-bind").apply { isDaemon = true; start() }
+    }
+
+    fun stop() {
+        ids.incrementAndGet()
+        active = false
+        main.removeCallbacks(longPress)
+        synchronized(machineLock) { machine.reset() }
+        val ctx = boundContext
+        val conn = connection
+        val binder = service
+        service = null; connection = null; boundContext = null
+        if (binder != null) runCatching {
+            val request = Parcel.obtain(); val response = Parcel.obtain()
+            try { binder.transact(VolumeKeyUserService.TX_STOP, request, response, 0); response.readException() }
+            finally { request.recycle(); response.recycle() }
+        }
+        if (ctx != null && conn != null) runCatching {
+            val args = Shizuku.UserServiceArgs(ComponentName(ctx, VolumeKeyUserService::class.java))
+                .daemon(false).processNameSuffix("volume-key").debuggable(BuildConfig.DEBUG).version(BuildConfig.VERSION_CODE)
+            Shizuku.unbindUserService(args, conn, true)
+        }
+    }
+}
+
+/** Default-off opt-in arbiter coordinating Root -> Shizuku UserService -> key-only Accessibility. */
+object VolumeKeyTransportController {
+    private const val PREFS = "volume_key_arbiter"
+    private const val PREF_ENABLED = "enabled"
+    val arbiter = VolumeKeyTransportArbiter()
+    private val mutableStatus = MutableStateFlow("已关闭 · 默认不监听任何按键")
+    val status: StateFlow<String> = mutableStatus.asStateFlow()
+    @Volatile private var appContext: Context? = null
+
+    fun isEnabled(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_ENABLED, false)
+    fun enable(context: Context, enabled: Boolean) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(PREF_ENABLED, enabled).apply()
+        if (!enabled) {
+            // Invalidate the route first so in-flight callbacks are dropped before transports stop.
+            arbiter.stop()
+            ShizukuVolumeKeyTransport.stop()
+            RootInputService.setEnabled(ctx, false)
+            mutableStatus.value = "已关闭 · 不监听音量键"
+            return
+        }
+        // Tear down any prior winner first. During cleanup the arbiter is IDLE, so late callbacks
+        // from the old transport cannot activate or forward events.
+        arbiter.stop()
+        ShizukuVolumeKeyTransport.stop()
+        RootInputService.setEnabled(ctx, false)
+        arbiter.begin()
+        mutableStatus.value = "正在探测 Root 通道…"
+        if (!RootInputService.setEnabled(ctx, true)) {
+            arbiter.rootFailed()
+            startShizuku(ctx)
+        }
+    }
+
+    fun onRootState(context: Context, active: Boolean, message: String) {
+        if (!isEnabled(context)) return
+        if (active && message.startsWith("已监听")) {
+            if (arbiter.state() == VolumeKeyTransportArbiter.State.PROBING_ROOT) {
+                arbiter.rootReady()
+                ShizukuVolumeKeyTransport.stop()
+                mutableStatus.value = "Root 通道已激活 · Shizuku/无障碍通道停用"
+            }
+        } else if (!active && arbiter.state() == VolumeKeyTransportArbiter.State.PROBING_ROOT) {
+            arbiter.rootFailed()
+            mutableStatus.value = "Root 不可用，正在探测 Shizuku…"
+            startShizuku(context.applicationContext)
+        }
+    }
+
+    private fun startShizuku(context: Context) {
+        if (!isEnabled(context)) return
+        if (arbiter.state() != VolumeKeyTransportArbiter.State.PROBING_SHIZUKU) {
+            if (arbiter.state() == VolumeKeyTransportArbiter.State.PROBING_ROOT) arbiter.rootFailed()
+            else return
+        }
+        mutableStatus.value = "正在探测 Shizuku UserService（最多 2 秒）…"
+        ShizukuVolumeKeyTransport.start(context) { ok, message ->
+            if (!isEnabled(context) || arbiter.state() != VolumeKeyTransportArbiter.State.PROBING_SHIZUKU) return@start
+            if (ok && arbiter.shizukuReady()) {
+                mutableStatus.value = message
+            } else {
+                arbiter.shizukuFailed()
+                startAccessibilityFallback(context, message)
+            }
+        }
+    }
+
+    private fun startAccessibilityFallback(context: Context, prior: String) {
+        if (!isEnabled(context)) return
+        val enabled = isAccessibilityEnabled(context)
+        if (arbiter.accessibilityReady(enabled)) {
+            mutableStatus.value = "无障碍后备通道已激活 · 仅监听音量键，不读取屏幕"
+        } else {
+            arbiter.fail()
+            mutableStatus.value = "$prior · 请手动开启零读屏无障碍音量键后重试"
+        }
+    }
+
+    fun refreshAccessibility(context: Context) {
+        if (!isEnabled(context)) return
+        when (arbiter.state()) {
+            VolumeKeyTransportArbiter.State.IDLE, VolumeKeyTransportArbiter.State.FAILED -> enable(context.applicationContext, true)
+            VolumeKeyTransportArbiter.State.PROBING_ACCESSIBILITY -> startAccessibilityFallback(context.applicationContext, "Root/Shizuku 不可用")
+            else -> Unit
+        }
+    }
+
+    fun onShizukuLost(context: Context) {
+        if (!isEnabled(context) || arbiter.state() != VolumeKeyTransportArbiter.State.ACTIVE_SHIZUKU) return
+        ShizukuVolumeKeyTransport.stop()
+        arbiter.shizukuFailed()
+        startAccessibilityFallback(context.applicationContext, "Shizuku 连接中断")
+    }
+
+    fun accessibilityMayHandle(): Boolean = arbiter.activeChannel() == VolumeKeyTransportArbiter.Channel.ACCESSIBILITY
+
+    private fun isAccessibilityEnabled(context: Context): Boolean {
+        val enabled = android.provider.Settings.Secure.getString(context.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        return enabled.split(':').mapNotNull { android.content.ComponentName.unflattenFromString(it) }.any {
+            it.packageName == context.packageName && it.className == VolumeKeyService::class.java.name
+        }
+    }
+}
