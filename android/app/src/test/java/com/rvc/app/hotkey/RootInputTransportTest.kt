@@ -115,6 +115,34 @@ B: KEY_VOLUMEUP KEY_VOLUMEDOWN
         RootAccessibilityArbiter.rootStopped()
         assertTrue(RootAccessibilityArbiter.accessibilityMayHandle())
     }
+    @Test fun candidatesPrioritizeGpioThenPmicThenNumericEventOrderAndCapAtFour() {
+        val input = listOf(
+            RootInputDeviceDiscovery.Candidate("/dev/input/event9", "volume misc", setOf(114)),
+            RootInputDeviceDiscovery.Candidate("/dev/input/event7", "pmic_pon", setOf(115)),
+            RootInputDeviceDiscovery.Candidate("/dev/input/event5", "gpio-keys", setOf(114,115)),
+            RootInputDeviceDiscovery.Candidate("/dev/input/event2", "gpio-keys", setOf(114)),
+            RootInputDeviceDiscovery.Candidate("/dev/input/event1", "gpio-keys", setOf(115)),
+            RootInputDeviceDiscovery.Candidate("/dev/input/event8", "unknown key", setOf(115)),
+        )
+        assertEquals(listOf("/dev/input/event1", "/dev/input/event2", "/dev/input/event5", "/dev/input/event7"), RootInputDeviceDiscovery.prioritize(input).map { it.eventPath })
+    }
+    @Test fun rootProbeRequiresZeroUidAndExplainsDeniedOrMissingDevices() {
+        assertFalse(RootInputRootProbe.isUidZero("uid=2000(shell)", 0))
+        assertFalse(RootInputRootProbe.isUidZero("uid=0(root)", 1))
+        assertTrue(RootInputRootProbe.isUidZero("uid=0(root) gid=0(root)", 0))
+        assertTrue(RootInputRootProbe.failureReason(1,"uid=2000(shell)",emptyList()).contains("KernelSU"))
+        assertTrue(RootInputRootProbe.failureReason(0,"uid=0(root)",emptyList()).contains("未发现"))
+    }
+    @Test fun rootProbeReportsReadyDeviceCount() {
+        val devices = listOf(RootInputDeviceDiscovery.Candidate("/dev/input/event3","gpio-keys",setOf(114)))
+        assertTrue(RootInputRootProbe.failureReason(0,"uid=0(root)",devices).contains("已发现"))
+    }
+    @Test fun eventNodePrioritizationDeduplicatesAndHonorsRequestedCap() {
+        val c = RootInputDeviceDiscovery.Candidate("/dev/input/event2","gpio-keys",setOf(114))
+        assertEquals(listOf(c),RootInputDeviceDiscovery.prioritize(listOf(c,c),4))
+        assertTrue(RootInputDeviceDiscovery.prioritize(listOf(c),0).isEmpty())
+    }
+
     @Test fun doubleTapCommandMustNotBeMistakenForLongPressStart() {
         val m=VolumeKeyStateMachine()
         m.onEvent(VolumeKeyStateMachine.Key.VOLUME_DOWN,VolumeKeyStateMachine.Action.DOWN,0)

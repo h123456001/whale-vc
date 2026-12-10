@@ -10,9 +10,9 @@ object IslandTriggerPolicy {
     fun acceptsTouch(mode: IslandTriggerMode): Boolean = mode != IslandTriggerMode.VOLUME_KEY_ONLY
     fun acceptsVolumeKey(mode: IslandTriggerMode): Boolean = mode != IslandTriggerMode.TOUCH_ONLY
 
-    /** This host only owns visible touch overlays; volume-only deliberately stays visually absent. */
+    /** Volume-only uses a visible but non-touchable 8dp anchor until a hardware key expands it. */
     fun shouldShowVisibleOverlay(enabled: Boolean, canDrawOverlays: Boolean, mode: IslandTriggerMode, expanded: Boolean = false): Boolean =
-        enabled && canDrawOverlays && (mode != IslandTriggerMode.VOLUME_KEY_ONLY || expanded)
+        enabled && canDrawOverlays
 
     fun permissionGrantAllowsEnable(requested: Boolean, canDrawOverlays: Boolean): Boolean = requested && canDrawOverlays
 }

@@ -1,4 +1,7 @@
 package com.rvc.app
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 import androidx.compose.animation.AnimatedContent
@@ -140,6 +143,14 @@ fun GlassAppShell(
     LaunchedEffect(Unit) {
         vm.refreshGuard()
         vm.startInjectStats()
+    }
+    val rootLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(rootLifecycleOwner, vm) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && vm.rootType.value in setOf("none", "检测失败", "检测中")) vm.refreshGuard()
+        }
+        rootLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { rootLifecycleOwner.lifecycle.removeObserver(observer) }
     }
     DisposableEffect(vm) {
         IslandStateBus.setCommandHandler { command ->

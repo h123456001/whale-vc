@@ -31,24 +31,35 @@ internal class FloatingIslandHost(private val context: Context) {
     private var params: WindowManager.LayoutParams? = null
     private var collapsedAnchor = CutoutAnchorCalculator.AnchorPx(0, 0)
     private var anchorWasPersisted = false
-    private var userMovedSinceShow = false
-    private var downX = 0
-    private var downY = 0
     private var originX = 0
     private var originY = 0
-    private var wasDragged = false
+    private var userMovedSinceShow = false
+    private var initialCutout: android.view.DisplayCutout? = null
+    private var laidOutTriggerMode: IslandTriggerMode = IslandTriggerMode.HYBRID
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun show(): Boolean {
         if (view != null) return true
         if (!Settings.canDrawOverlays(context)) return false
-        val width = displayWidthPx()
+        initialCutout = displayCutoutBeforeAttach()
+        val hasV2X = prefs.contains(KEY_X_V2)
+        val hasV2Y = prefs.contains(KEY_Y_V2)
+        if (CutoutAnchorCalculator.shouldResetLegacyAnchor(
+                hasV2X, hasV2Y,
+                prefs.contains("collapsed_x_px") || prefs.contains("x"),
+                prefs.contains("collapsed_y_px") || prefs.contains("y"),
+            )) {
+            prefs.edit().remove(KEY_X_V2).remove(KEY_Y_V2).also { edit -> LEGACY_KEYS.forEach(edit::remove) }.apply()
+        }
+        val initialMode = IslandStateBus.snapshot.value.triggerMode
+        laidOutTriggerMode = initialMode
+        val pillWidth = collapsedWidthPx(initialMode)
         val savedX = readCollapsedX()
         val savedY = readCollapsedY()
         anchorWasPersisted = savedX != null && savedY != null
         collapsedAnchor = if (anchorWasPersisted) {
-            CutoutAnchorCalculator.clampCollapsedAnchor(savedX!!, savedY!!, width, displayHeightPx(), estimatedPillWidthPx(), estimatedPillHeightPx())
-        } else initialAnchor(estimatedPillWidthPx())
+            CutoutAnchorCalculator.clampCollapsedAnchor(savedX!!, savedY!!, displayWidthPx(), displayHeightPx(), pillWidth, estimatedPillHeightPx())
+        } else initialAnchor(pillWidth)
 
         val currentOwner = IslandLifecycleHost().apply { create() }
         owner = currentOwner
@@ -56,7 +67,8 @@ internal class FloatingIslandHost(private val context: Context) {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= 26) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                if (IslandStateBus.snapshot.value.triggerMode == IslandTriggerMode.VOLUME_KEY_ONLY) WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else 0,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -72,8 +84,15 @@ internal class FloatingIslandHost(private val context: Context) {
             setViewTreeSavedStateRegistryOwner(currentOwner)
             setViewTreeViewModelStoreOwner(currentOwner)
             setContent {
-                val expanded = IslandStateBus.snapshot.collectAsState().value.expanded
-                if (expanded) IslandConsole() else IslandCollapsedCapsule()
+                val snapshot = IslandStateBus.snapshot.collectAsState().value
+                if (snapshot.expanded) IslandConsole()
+                else IslandCollapsedCapsule(
+                    onCommand = IslandStateBus::command,
+                    microDot = snapshot.triggerMode == IslandTriggerMode.VOLUME_KEY_ONLY,
+                    onDragStart = { beginCollapsedDrag() },
+                    onDrag = { dx, dy -> moveCollapsedDrag(dx, dy) },
+                    onDragEnd = { finishCollapsedDrag() },
+                )
             }
             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                 if (!anchorWasPersisted && !userMovedSinceShow && !IslandStateBus.snapshot.value.expanded && v.width > 0 && v.rootWindowInsets != null) {
@@ -82,35 +101,6 @@ internal class FloatingIslandHost(private val context: Context) {
                     lp.y = collapsedAnchor.y
                     runCatching { wm.updateViewLayout(v, lp) }
                     anchorWasPersisted = true
-                }
-            }
-            setOnTouchListener { _, event ->
-                if (IslandStateBus.snapshot.value.expanded) return@setOnTouchListener false
-                when (event.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> {
-                        downX = event.rawX.toInt(); downY = event.rawY.toInt()
-                        originX = lp.x; originY = lp.y; wasDragged = false; true
-                    }
-                    android.view.MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX.toInt() - downX
-                        val dy = event.rawY.toInt() - downY
-                        if (kotlin.math.abs(dx) + kotlin.math.abs(dy) > context.resources.displayMetrics.density * 8f) wasDragged = true
-                        if (wasDragged) {
-                            userMovedSinceShow = true
-                            updateCollapsedPosition(originX + dx, originY + dy, persist = false)
-                        }
-                        true
-                    }
-                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                        if (event.actionMasked == android.view.MotionEvent.ACTION_UP) {
-                            finishCollapsedDrag()
-                            if (!wasDragged && IslandTriggerPolicy.acceptsTouch(IslandStateBus.snapshot.value.triggerMode)) {
-                                IslandStateBus.command(IslandCommand.ToggleExpand)
-                            }
-                        }
-                        true
-                    }
-                    else -> true
                 }
             }
         }
@@ -142,13 +132,26 @@ internal class FloatingIslandHost(private val context: Context) {
     fun relayoutForExpanded(expanded: Boolean): Boolean {
         val v = view ?: return false
         val lp = params ?: return false
-        val placement = IslandWindowPolicy.forExpanded(expanded, collapsedAnchor)
+        val mode = IslandStateBus.snapshot.value.triggerMode
+        if (!expanded && mode != laidOutTriggerMode) {
+            val oldWidth = v.width.takeIf { it > 0 } ?: collapsedWidthPx(laidOutTriggerMode)
+            val newWidth = collapsedWidthPx(mode)
+            collapsedAnchor = CutoutAnchorCalculator.clampCollapsedAnchor(
+                collapsedAnchor.x + (oldWidth - newWidth) / 2, collapsedAnchor.y,
+                displayWidthPx(), displayHeightPx(), newWidth, estimatedPillHeightPx(),
+            )
+            persistCollapsedAnchor()
+        }
+        laidOutTriggerMode = mode
+        val placement = IslandWindowPolicy.forMode(expanded, mode, collapsedAnchor)
         val width = if (placement.width == IslandWindowPolicy.Width.MATCH_PARENT) WindowManager.LayoutParams.MATCH_PARENT else WindowManager.LayoutParams.WRAP_CONTENT
         val height = WindowManager.LayoutParams.WRAP_CONTENT
-        if (lp.width == width && lp.height == height && lp.x == placement.x && lp.y == placement.y) return true
+        if (lp.width == width && lp.height == height && lp.x == placement.x && lp.y == placement.y &&
+            lp.flags == IslandWindowPolicy.islandFlags(expanded, mode)) return true
         lp.width = width
         lp.height = height
         lp.gravity = Gravity.TOP or Gravity.START
+        lp.flags = IslandWindowPolicy.islandFlags(expanded, IslandStateBus.snapshot.value.triggerMode)
         lp.x = placement.x
         lp.y = placement.y
         return runCatching { wm.updateViewLayout(v, lp); true }.getOrElse { false }
@@ -169,6 +172,18 @@ internal class FloatingIslandHost(private val context: Context) {
         if (persist) persistCollapsedAnchor()
     }
 
+    private fun beginCollapsedDrag() {
+        val lp = params ?: return
+        originX = lp.x
+        originY = lp.y
+        userMovedSinceShow = true
+    }
+
+    private fun moveCollapsedDrag(dx: Float, dy: Float) {
+        if (params == null) return
+        updateCollapsedPosition(originX + dx.toInt(), originY + dy.toInt(), persist = false)
+    }
+
     private fun finishCollapsedDrag() {
         val v = view ?: return
         val topMagnetPx = (48f * context.resources.displayMetrics.density).toInt()
@@ -177,23 +192,30 @@ internal class FloatingIslandHost(private val context: Context) {
             CutoutAnchorCalculator.RectPx(it.left, it.top, it.right, it.bottom)
         }
         val safeTop = cutout?.safeInsetTop ?: 0
-        val pillW = v.width.takeIf { it > 0 } ?: estimatedPillWidthPx()
+        val targetWidth = currentCollapsedWidthPx()
+        val minTop = (6f * context.resources.displayMetrics.density).toInt()
         collapsedAnchor = CutoutAnchorCalculator.magnetToTopCutout(
-            collapsedAnchor, displayWidthPx(), pillW, safeTop, rects, topMagnetPx,
+            collapsedAnchor, displayWidthPx(), targetWidth, safeTop, rects, topMagnetPx, minTop,
         )
         updateCollapsedPosition(collapsedAnchor.x, collapsedAnchor.y, persist = true)
         anchorWasPersisted = true
     }
 
     private fun initialAnchor(pillWidthPx: Int): CutoutAnchorCalculator.AnchorPx {
-        val cutout = view?.let(::displayCutout)
+        val cutout = initialCutout ?: view?.let(::displayCutout)
         val rects = cutout?.boundingRects.orEmpty().map {
             CutoutAnchorCalculator.RectPx(it.left, it.top, it.right, it.bottom)
         }
+        val minTop = (6f * context.resources.displayMetrics.density).toInt()
         return CutoutAnchorCalculator.initialCollapsedAnchor(
-            displayWidthPx(), pillWidthPx, cutout?.safeInsetTop ?: 0, rects, fallbackTopPx = 0,
+            displayWidthPx(), pillWidthPx, cutout?.safeInsetTop ?: 0, rects, fallbackTopPx = minTop,
         )
     }
+
+    private fun displayCutoutBeforeAttach(): android.view.DisplayCutout? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { wm.currentWindowMetrics.windowInsets.displayCutout }.getOrNull()
+        } else null
 
     private fun displayCutout(v: ComposeView): android.view.DisplayCutout? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) v.rootWindowInsets?.displayCutout else null
@@ -206,22 +228,28 @@ internal class FloatingIslandHost(private val context: Context) {
         wm.currentWindowMetrics.bounds.height()
     } else context.resources.displayMetrics.heightPixels
 
+    private fun currentCollapsedWidthPx(): Int = collapsedWidthPx(IslandStateBus.snapshot.value.triggerMode)
+    private fun collapsedWidthPx(mode: IslandTriggerMode): Int =
+        if (mode == IslandTriggerMode.VOLUME_KEY_ONLY) (8f * context.resources.displayMetrics.density).toInt()
+        else (128f * context.resources.displayMetrics.density).toInt()
+
     private fun estimatedPillWidthPx() = (128f * context.resources.displayMetrics.density).toInt()
     private fun estimatedPillHeightPx() = (40f * context.resources.displayMetrics.density).toInt()
 
-    private fun readCollapsedX(): Int? = when {
-        prefs.contains(KEY_X) -> prefs.getInt(KEY_X, 0)
-        prefs.contains(LEGACY_X) -> (prefs.getFloat(LEGACY_X, 0.5f) * displayWidthPx()).toInt()
-        else -> null
+    private fun readCollapsedX(): Int? {
+        if (prefs.contains(KEY_X_V2) && prefs.contains(KEY_Y_V2)) return prefs.getInt(KEY_X_V2, 0)
+        if (prefs.contains(KEY_X_V2) != prefs.contains(KEY_Y_V2) || LEGACY_KEYS.any(prefs::contains)) {
+            prefs.edit().remove(KEY_X_V2).remove(KEY_Y_V2).apply {
+                LEGACY_KEYS.forEach(::remove)
+            }.apply()
+        }
+        return null
     }
-    private fun readCollapsedY(): Int? = when {
-        prefs.contains(KEY_Y) -> prefs.getInt(KEY_Y, 0)
-        prefs.contains(LEGACY_Y) -> (prefs.getFloat(LEGACY_Y, 0.12f) * displayHeightPx()).toInt()
-        else -> null
-    }
+    private fun readCollapsedY(): Int? = if (prefs.contains(KEY_X_V2) && prefs.contains(KEY_Y_V2)) prefs.getInt(KEY_Y_V2, 0) else null
     private fun persistCollapsedAnchor() {
-        prefs.edit().putInt(KEY_X, collapsedAnchor.x).putInt(KEY_Y, collapsedAnchor.y)
-            .remove(LEGACY_X).remove(LEGACY_Y).apply()
+        prefs.edit().putInt(KEY_X_V2, collapsedAnchor.x).putInt(KEY_Y_V2, collapsedAnchor.y).apply {
+            LEGACY_KEYS.forEach(::remove)
+        }.apply()
     }
 
     fun hide() {
@@ -234,9 +262,8 @@ internal class FloatingIslandHost(private val context: Context) {
 
     companion object {
         private const val PREFS = "island"
-        private const val KEY_X = "collapsed_x_px"
-        private const val KEY_Y = "collapsed_y_px"
-        private const val LEGACY_X = "x"
-        private const val LEGACY_Y = "y"
+        private const val KEY_X_V2 = "collapsed_x_px_v2"
+        private const val KEY_Y_V2 = "collapsed_y_px_v2"
+        private val LEGACY_KEYS = listOf("collapsed_x_px", "collapsed_y_px", "x", "y")
     }
 }

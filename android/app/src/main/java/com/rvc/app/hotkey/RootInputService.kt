@@ -24,7 +24,11 @@ class RootInputService : Service() {
                     },
                 )
             },
-            onState = { active -> if (!active) setEnabledPreference(false) },
+            onState = { active, status ->
+                RootInputStatus.publish(status)
+                IslandStateBus.update { it.copy(statusText = status) }
+                if (!active) setEnabledPreference(false)
+            },
         )
     }
 

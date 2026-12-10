@@ -112,8 +112,8 @@ fun WhaleSlidingBottomBar(
             label = "whale-liquid-snap",
         )
         val x = if (dragging && !dragFraction.isNaN()) maxWidth * (dragFraction / count) + 3.dp else animatedX
-        val scaleX = if (dragging) 1.04f else 1f
-        val scaleY = if (dragging) 1.10f else 1f
+        val scaleX = if (dragging) 1.08f else 1f
+        val scaleY = if (dragging) 1.14f else 1f
         Box(
             Modifier.align(Alignment.CenterStart)
                 .offset(x = x)
@@ -125,15 +125,16 @@ fun WhaleSlidingBottomBar(
                 .drawBackdrop(
                     backdrop = backdrop,
                     shape = { RoundedCornerShape(32.dp) },
-                    effects = { lens(14.dp.toPx(), 18.dp.toPx(), chromaticAberration = true) },
-                    highlight = { Highlight.Default.copy(alpha = .9f) },
-                    onDrawSurface = { drawRect(GlassPalette.bottomNavIndicatorSurface().copy(alpha = .32f)) },
+                    effects = { lens(20.dp.toPx(), 28.dp.toPx(), chromaticAberration = true) },
+                    highlight = { Highlight.Default.copy(alpha = if (dragging) 1f else .8f) },
+                    onDrawSurface = { drawRect(GlassPalette.bottomNavIndicatorSurface().copy(alpha = if (dragging) .08f else .16f)) },
                 ),
         )
+        val visualSelected = LiquidGlassPolicies.visualSelectedIndex(dragging, dragFraction, selectedIndex, count)
         Row(Modifier.fillMaxSize()) {
             repeat(count) { index ->
                 Box(Modifier.weight(1f).fillMaxSize(), contentAlignment = Alignment.Center) {
-                    content(index, index == selectedIndex)
+                    content(index, index == visualSelected)
                 }
             }
         }

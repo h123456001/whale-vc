@@ -13,6 +13,9 @@ internal object LiquidGlassPolicies {
     const val PRESSED_SCALE = 78f / 56f
 
     fun clampIndex(index: Int, tabsCount: Int = TAB_COUNT): Int = index.coerceIn(0, (tabsCount - 1).coerceAtLeast(0))
+    fun visualSelectedIndex(dragging: Boolean, dragFraction: Float, selectedIndex: Int, tabsCount: Int): Int =
+        if (dragging && !dragFraction.isNaN()) clampIndex(kotlin.math.round(dragFraction).toInt(), tabsCount)
+        else clampIndex(selectedIndex, tabsCount)
     fun indexAt(x: Float, width: Float, tabsCount: Int = TAB_COUNT): Int {
         if (tabsCount <= 1 || width <= 0f) return 0
         return clampIndex(((x.coerceIn(0f, width) / width * tabsCount) - .5f).roundToInt(), tabsCount)

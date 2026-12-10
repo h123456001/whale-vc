@@ -133,6 +133,7 @@ fun GlassSettingsScreen(
     var islandEnabled by remember { mutableStateOf(settingsContext.getSharedPreferences("island", 0).getBoolean("enabled", false) && android.provider.Settings.canDrawOverlays(settingsContext)) }
     var islandTriggerMode by remember { mutableStateOf(com.rvc.app.island.IslandOverlayService.triggerMode(settingsContext)) }
     var rootInputEnabled by remember { mutableStateOf(com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)) }
+    val rootInputStatus by com.rvc.app.hotkey.RootInputStatus.detail.collectAsState()
     var enableIslandAfterPermission by remember { mutableStateOf(false) }
     val islandPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val granted = android.provider.Settings.canDrawOverlays(settingsContext)
@@ -144,6 +145,9 @@ fun GlassSettingsScreen(
     val photoImportScope = rememberCoroutineScope()
     val blurDp by com.rvc.app.theme.CustomThemeStore.blurDp.collectAsState()
     val overlayAlpha by com.rvc.app.theme.CustomThemeStore.overlayAlpha.collectAsState()
+    LaunchedEffect(rootInputStatus) {
+        rootInputEnabled = com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var hotkeyEnabled by remember { mutableStateOf(false) }
     fun refreshHotkeyEnabled() {
@@ -514,10 +518,17 @@ fun GlassSettingsScreen(
                     com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
                 }, Modifier.weight(1f))
             }
-            SettingsSwitchRow(title="Root 免无障碍音量键监听（需 Root）", subtitle="默认关闭 · 读物理输入键码，不读取屏幕", checked=rootInputEnabled, onCheckedChange={ enabled ->
+            SettingsSwitchRow(title="Root 免无障碍音量键监听（需 Root）", subtitle=rootInputStatus, checked=rootInputEnabled, onCheckedChange={ enabled ->
+                if (enabled) vm.refreshGuard()
                 val started = com.rvc.app.hotkey.RootInputService.setEnabled(settingsContext, enabled)
                 rootInputEnabled = enabled && started
             })
+            val rootRouteStatus = when {
+                rootInputEnabled -> "Root通道已开启"
+                hotkeyEnabled -> "无障碍通道已开启"
+                else -> "音量键通道未开启"
+            }
+            Text("音量键通道：$rootRouteStatus", fontSize=11.sp, color=if (rootInputEnabled || hotkeyEnabled) GlassPalette.Ok else GlassPalette.Ink3)
             SettingsSwitchRow(title="物理音量键盲操（可选）", subtitle="无障碍兜底 · 仅接收音量键，不读取屏幕", checked=hotkeyEnabled, onCheckedChange={
                 settingsContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
             })

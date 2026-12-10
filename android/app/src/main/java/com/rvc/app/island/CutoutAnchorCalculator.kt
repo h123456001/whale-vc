@@ -11,8 +11,12 @@ object CutoutAnchorCalculator {
         fun isValid() = right > left && bottom > top
     }
     data class AnchorPx(val x: Int, val y: Int)
+    enum class SavedAnchorSource { V2, RESET_LEGACY }
 
-    /** Cutout-related areas are provided in display coordinates. `x` is a left-edge offset because host gravity is TOP|START. */
+    /** New v2 coordinates are the only valid persisted anchor; every legacy key forces a clean recenter. */
+    fun shouldResetLegacyAnchor(hasV2X: Boolean, hasV2Y: Boolean, hasLegacyX: Boolean, hasLegacyY: Boolean): Boolean =
+        !(hasV2X && hasV2Y)
+
     fun initialCollapsedAnchor(
         displayWidthPx: Int,
         pillWidthPx: Int,
@@ -24,9 +28,11 @@ object CutoutAnchorCalculator {
         val pillWidth = pillWidthPx.coerceIn(0, displayWidth)
         val screenCenter = displayWidth / 2f
         val topRects = cutoutRects.filter { it.isValid() && it.top <= safeInsetTopPx.coerceAtLeast(0) }
-        val targetCenter = topRects.minByOrNull { abs(it.centerX - screenCenter) }?.centerX ?: screenCenter
+        val targetRect = topRects.minByOrNull { abs(it.centerX - screenCenter) }
+        val targetCenter = targetRect?.centerX ?: screenCenter
         val x = (targetCenter - pillWidth / 2f).toInt().coerceIn(0, (displayWidth - pillWidth).coerceAtLeast(0))
-        return AnchorPx(x, fallbackTopPx.coerceAtLeast(0))
+        val safeY = maxOf(targetRect?.bottom ?: 0, fallbackTopPx, 0)
+        return AnchorPx(x, safeY)
     }
 
     /** Drag coordinates are left/top offsets under TOP|START gravity. */
@@ -44,9 +50,10 @@ object CutoutAnchorCalculator {
         safeInsetTopPx: Int,
         cutoutRects: List<RectPx>,
         magnetBandPx: Int,
+        minimumTopPx: Int = 0,
     ): AnchorPx {
         if (candidate.y > magnetBandPx.coerceAtLeast(0)) return candidate
-        return initialCollapsedAnchor(displayWidthPx, pillWidthPx, safeInsetTopPx, cutoutRects, fallbackTopPx = 0)
-            .copy(y = 0)
+        val anchor = initialCollapsedAnchor(displayWidthPx, pillWidthPx, safeInsetTopPx, cutoutRects, fallbackTopPx = minimumTopPx)
+        return anchor.copy(y = maxOf(anchor.y, minimumTopPx, 0))
     }
 }

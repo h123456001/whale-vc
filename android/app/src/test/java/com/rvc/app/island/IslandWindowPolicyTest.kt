@@ -20,12 +20,20 @@ class IslandWindowPolicyTest {
         assertEquals(0,expand.x)
         assertEquals(original,run { IslandWindowPolicy.forExpanded(false,original).let { CutoutAnchorCalculator.AnchorPx(it.x,it.y) } })
     }
-    @Test fun triggerModeOnlyChangesWidthAndNotTheCollapsedAnchor() {
-        val anchor=CutoutAnchorCalculator.AnchorPx(55,4)
-        for(mode in IslandTriggerMode.entries) {
-            assertEquals(anchor, CutoutAnchorCalculator.AnchorPx(
-                IslandWindowPolicy.forExpanded(false,anchor).x,IslandWindowPolicy.forExpanded(false,anchor).y))
-            assertNotNull(mode.storageValue)
+    @Test fun volumeOnlyCollapsedIsEightDpMicroDotAndNotTouchableButExpandedRestoresTouch() {
+        val anchor=CutoutAnchorCalculator.AnchorPx(410,72)
+        val collapsed=IslandWindowPolicy.forMode(false,IslandTriggerMode.VOLUME_KEY_ONLY,anchor)
+        assertEquals(anchor.x,collapsed.x);assertEquals(anchor.y,collapsed.y)
+        assertTrue(collapsed.microDot);assertTrue(collapsed.notTouchable)
+        val expanded=IslandWindowPolicy.forMode(true,IslandTriggerMode.VOLUME_KEY_ONLY,anchor)
+        assertFalse(expanded.microDot);assertFalse(expanded.notTouchable)
+        assertEquals(IslandWindowPolicy.Width.MATCH_PARENT,expanded.width)
+    }
+
+    @Test fun touchAndHybridCollapsedModesRemainTouchableAndNotMicroDots() {
+        for(mode in listOf(IslandTriggerMode.TOUCH_ONLY,IslandTriggerMode.HYBRID)) {
+            val placement=IslandWindowPolicy.forMode(false,mode,CutoutAnchorCalculator.AnchorPx(1,6))
+            assertFalse(placement.microDot);assertFalse(placement.notTouchable)
         }
     }
 }

@@ -17,4 +17,10 @@ class LiquidGlassPoliciesTest {
  @Test fun tapReleaseCommitsRecordedDownSlot(){ val drag=ReleaseCommitDrag(); drag.onDown(62f,100f,4); assertEquals(2,drag.onRelease()) }
  @Test fun pointerCoordinatesClampToEdgeSlots(){ val drag=ReleaseCommitDrag(); assertEquals(0,drag.onDown(-30f,100f,5)); assertEquals(4,drag.onMove(150f)); assertEquals(4,drag.onRelease()) }
  @Test fun zeroWidthStillHasStableFirstSlot(){ val drag=ReleaseCommitDrag(); assertEquals(0,drag.onDown(50f,0f,5)); assertEquals(0,drag.onMove(50f)); assertEquals(0,drag.onRelease()) }
+ @Test fun visualHighlightFollowsRoundedDragSlotWithoutChangingCommittedPage(){ val drag=ReleaseCommitDrag();drag.onDown(10f,100f,5);drag.onMove(55f);assertEquals(3,LiquidGlassPolicies.visualSelectedIndex(true,drag.dragPosition,0,5));assertEquals(2,drag.onRelease()) }
+ @Test fun visualHighlightReturnsToCommittedTabWhenNotDragging(){ assertEquals(1,LiquidGlassPolicies.visualSelectedIndex(false,Float.NaN,1,5)) }
+ @Test fun visualHighlightClampsRubberBandOvershoot(){ assertEquals(0,LiquidGlassPolicies.visualSelectedIndex(true,-20f,2,5));assertEquals(4,LiquidGlassPolicies.visualSelectedIndex(true,99f,2,5)) }
+ @Test fun dragVisualHighlightCanChangeWhileCommittedPageRemainsStable(){ val committedPage=1;val visual=LiquidGlassPolicies.visualSelectedIndex(true,3.2f,committedPage,5);assertEquals(3,visual);assertEquals(1,committedPage) }
+ @Test fun visualHighlightUsesNearestRoundedSlot(){ assertEquals(2,LiquidGlassPolicies.visualSelectedIndex(true,1.6f,0,5));assertEquals(3,LiquidGlassPolicies.visualSelectedIndex(true,2.6f,0,5)) }
+ @Test fun releaseCommitStillReturnsPointerSlotAfterTransientHighlight(){ val drag=ReleaseCommitDrag();drag.onDown(5f,100f,5);drag.onMove(77f);assertEquals(4,LiquidGlassPolicies.visualSelectedIndex(true,drag.dragPosition,0,5));assertEquals(3,drag.onRelease()) }
 }

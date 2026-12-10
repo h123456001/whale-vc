@@ -16,9 +16,12 @@ class IslandTriggerPolicyTest {
         assertTrue(IslandTriggerPolicy.acceptsTouch(IslandTriggerMode.HYBRID))
         assertTrue(IslandTriggerPolicy.acceptsVolumeKey(IslandTriggerMode.HYBRID))
     }
-    @Test fun volumeOnlyOverlayIsHiddenWhenCollapsedButVisibleExpanded() {
-        assertFalse(IslandTriggerPolicy.shouldShowVisibleOverlay(true, true, IslandTriggerMode.VOLUME_KEY_ONLY))
+    @Test fun volumeOnlyCollapsedOverlayShowsMicroDotUntilHardwareExpand() {
+        assertTrue(IslandTriggerPolicy.shouldShowVisibleOverlay(true, true, IslandTriggerMode.VOLUME_KEY_ONLY))
         assertTrue(IslandTriggerPolicy.shouldShowVisibleOverlay(true, true, IslandTriggerMode.VOLUME_KEY_ONLY, expanded=true))
+        assertTrue(IslandWindowPolicy.forMode(false, IslandTriggerMode.VOLUME_KEY_ONLY, CutoutAnchorCalculator.AnchorPx(10, 8)).microDot)
+        assertTrue(IslandWindowPolicy.forMode(false, IslandTriggerMode.VOLUME_KEY_ONLY, CutoutAnchorCalculator.AnchorPx(10, 8)).notTouchable)
+        assertFalse(IslandWindowPolicy.forMode(true, IslandTriggerMode.VOLUME_KEY_ONLY, CutoutAnchorCalculator.AnchorPx(10, 8)).notTouchable)
     }
     @Test fun overlayNeverShowsWithoutPermissionInAnyMode() {
         for(mode in IslandTriggerMode.entries) {
