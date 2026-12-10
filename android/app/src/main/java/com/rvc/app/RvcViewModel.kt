@@ -939,6 +939,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
+                    if (!role.canOneTapDownload) return@withContext "该角色未声明可用许可信息，出于版权合规暂不提供一键下载"
                     val safeRoleId = runCatching { ArchivePathSafety.validateModelId(role.id) }.getOrNull()
                         ?: return@withContext "目录中的角色 ID 无效"
                     if (file.sha256.isBlank() || !file.sha256.matches(Regex("[0-9a-fA-F]{64}")) || file.size <= 0L) {
@@ -946,7 +947,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val sources = if (file.parts.isNotEmpty()) {
                         listOfNotNull(SharedDownloader.validateHttpsSource("part-0", file.parts.first()))
-                    } else file.mirrors.mapNotNull { (name, url) -> SharedDownloader.validateHttpsSource(name, url) }
+                    } else (file.mirrors + role.mirrors.filterKeys { it !in file.mirrors })
+                        .mapNotNull { (name, url) -> SharedDownloader.validateHttpsSource(name, url) }
                     if (sources.isEmpty()) return@withContext "角色没有可信的 HTTPS 下载源"
                     val src = if (file.parts.isNotEmpty()) sources.first() else SharedDownloader.probeAndPick(sources) ?: return@withContext "角色源不可达"
                     val dest = File(core.filesDir, "role_${safeRoleId}.zip")
@@ -959,6 +961,11 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         val installedId = RoleManager.importZipFile(dest, core.filesDir, expectedModelId = safeRoleId)
                         require(installedId == safeRoleId) { "下载角色 ID 与音色包清单不一致" }
+                        role.refF0Hz?.let { refF0 ->
+                            RoleManager.resolveRoleDir(core.filesDir, safeRoleId)?.let { roleDir ->
+                                runCatching { RoleReferenceProfiler.writeCatalogReference(roleDir, refF0) }
+                            }
+                        }
                         dest.delete()
                         refreshRoles()
                         "角色 ${role.name} 安装完成 ✔"

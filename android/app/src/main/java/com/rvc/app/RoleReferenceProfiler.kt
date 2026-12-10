@@ -96,6 +96,30 @@ object RoleReferenceProfiler {
         return FloatArray(5) { b -> ((roleRelDb[b] - userRelDb[b]) * 0.5f).coerceIn(-6f, 6f) }
     }
 
+    /** Add a directory-supplied F0 hint without discarding a user's existing profile. */
+    fun writeCatalogReference(roleDir: File, refF0Hz: Float) {
+        require(roleDir.isDirectory && refF0Hz.isFinite() && refF0Hz in 50f..1000f)
+        val metaFile = File(roleDir, "role_meta.json")
+        val previous = if (metaFile.isFile && metaFile.length() <= MAX_META_BYTES) {
+            runCatching { org.json.JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull()
+        } else null
+        val bands = previous?.optJSONArray("spectralBands5") ?: org.json.JSONArray().apply { repeat(5) { put(0.0) } }
+        require(bands.length() == 5)
+        val json = (previous ?: org.json.JSONObject())
+            .put("refF0Hz", refF0Hz.toDouble())
+            .put("spectralBands5", bands)
+            .put("sourceLabel", "catalog preset")
+            .put("updatedAt", System.currentTimeMillis())
+        val bytes = json.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_META_BYTES) { "role_meta.json 超过 16 KiB" }
+        val dest = File(roleDir, "role_meta.json")
+        val temp = File(roleDir, ".role_meta-${System.nanoTime()}.tmp")
+        try {
+            temp.writeBytes(bytes)
+            require(temp.renameTo(dest) || (dest.delete() && temp.renameTo(dest))) { "无法保存角色档案" }
+        } finally { temp.delete() }
+    }
+
     fun write(roleDir: File, profile: Profile) {
         require(roleDir.isDirectory)
         require(profile.spectralBands5.size == 5 && profile.spectralBands5.all { it.isFinite() })

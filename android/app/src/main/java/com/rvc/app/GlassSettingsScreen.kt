@@ -295,7 +295,7 @@ fun GlassSettingsScreen(
         // ===== M3 native engine settings =====
         GlassEntrance(2) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel2("原生引擎 · 48kHz")
+                SectionLabel2("原生引擎与模型")
                 Column(
                 modifier = Modifier.fillMaxWidth().glassMaterialCard().padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -431,7 +431,7 @@ fun GlassSettingsScreen(
         }
 
         GlassEntrance(2) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionLabel2("界面材质")
+        SectionLabel2("外观与主题")
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SkinCard("eng", "工程", "细线 · 等宽数字", skin, vm::setGlassSkin)
@@ -443,8 +443,6 @@ fun GlassSettingsScreen(
 
         // ===== 外观 =====
         GlassEntrance(3) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionLabel2("外观")
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -486,6 +484,7 @@ fun GlassSettingsScreen(
                     })
                 }
             }
+            SectionLabel2("灵动岛与音量键")
             SettingsSwitchRow(title="灵动岛悬浮工作台", subtitle="悬浮窗授权后，随音频服务运行", checked=islandEnabled, onCheckedChange={ enabled ->
                 if (!enabled) {
                     islandEnabled = false
@@ -536,7 +535,7 @@ fun GlassSettingsScreen(
 
         // ===== 4. 设备摘要（极简硬件信息，仅保留真正需要一眼看清的项） =====
         GlassEntrance(4) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionLabel2("设备")
+            SectionLabel2("权限保活与关于")
 
             val resolvedSoc = (soc ?: RoleManager.effectiveSoc()).ifBlank { "未知" }
             val socDisplay = if (resolvedSoc.equals("sm8750", true)) "骁龙 8 Elite" else resolvedSoc
@@ -622,7 +621,8 @@ fun GlassSettingsScreen(
                 }
             }
 
-            // ===== 5. 高级引擎调优（可折叠抽屉：默认收起保持清爽，展开零截断） =====
+            RomKeepAliveCard(settingsContext)
+
             var advancedOpen by remember { mutableStateOf(false) }
             val expActiveCount = 0
             val activeF0Label = nativeF0Backend.uppercase()
@@ -813,6 +813,29 @@ private fun M3EngineChoice(
     ) {
         Text(title, fontSize = 12.sp, color = if (active) GlassPalette.Primary else GlassPalette.Ink, fontWeight = FontWeight(600))
         Text(detail, fontSize = 10.sp, color = GlassPalette.Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun RomKeepAliveCard(context: android.content.Context, compact: Boolean = false) {
+    val guide = RomAdaptationHelper.guide(android.os.Build.MANUFACTURER, android.os.Build.BRAND)
+    Column(
+        modifier = Modifier.fillMaxWidth().glassMaterialCard().padding(horizontal = 16.dp, vertical = if (compact) 10.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text("本机品牌后台保活", fontSize = 14.sp, color = GlassPalette.Ink, fontWeight = FontWeight(700))
+        Text(guide.family.displayName, fontSize = 11.5.sp, color = GlassPalette.Primary, fontWeight = FontWeight(600))
+        guide.steps.forEachIndexed { index, step ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                Text("${index + 1}.", fontSize = 11.5.sp, color = GlassPalette.Primary, fontWeight = FontWeight(700))
+                Text(step, modifier = Modifier.weight(1f), fontSize = 11.5.sp, color = GlassPalette.Ink2)
+            }
+        }
+        GlassSmallActionButton("打开本机保活设置", onClick = {
+            if (!RomAdaptationHelper.open(context)) {
+                android.widget.Toast.makeText(context, "未能打开系统设置，请在应用信息中手动调整后台权限。", android.widget.Toast.LENGTH_LONG).show()
+            }
+        })
     }
 }
 

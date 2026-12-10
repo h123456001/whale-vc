@@ -138,7 +138,10 @@ internal fun buildCloudHubItems(
                 meta = buildList {
                     add("${mb} MB")
                     if (entry.sr > 0) add("${entry.sr / 1000}kHz")
-                    add(if (entry.id in installedIds) "已安装" else "可下载")
+                    add(if (entry.id in installedIds) "已安装" else if (entry.canOneTapDownload) "可下载" else "仅展示")
+                    if (entry.license?.isNotBlank() == true) add("许可 ${entry.license}") else add("许可未知")
+                    add(if (entry.artifact == "qdq") "预量化秒用" else "端上转换")
+                    entry.refF0Hz?.let { add("${it.toInt()} Hz") }
                     if (entry.desc.isNotBlank()) add(entry.desc)
                 }.joinToString(" · "),
                 source = ModelSource.Cloud,
@@ -447,7 +450,7 @@ private fun RowScope.ModelHubGridCard(
                 if (active) Modifier.border(1.4.dp, GlassPalette.Primary.copy(alpha = .78f), cardShape)
                 else Modifier,
             )
-            .clickable(interactionSource = interaction, indication = null, enabled = !incomplete, onClick = onPrimaryAction)
+            .clickable(interactionSource = interaction, indication = null, enabled = !incomplete && item.onlineEntry?.first?.canOneTapDownload != false, onClick = onPrimaryAction)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -532,9 +535,10 @@ private fun RowScope.ModelHubGridCard(
             item.localRole != null -> "切换使用"
             downloading -> "下载中…"
             item.isPreviewSample -> "云端预览"
+            item.onlineEntry?.first?.canOneTapDownload == false -> "许可未知 · 仅展示"
             else -> "下载模型"
         }
-        val primaryStyle = !active && !incomplete && item.localRole == null && !item.isPreviewSample
+        val primaryStyle = !active && !incomplete && item.localRole == null && !item.isPreviewSample && item.onlineEntry?.first?.canOneTapDownload != false
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -556,7 +560,7 @@ private fun RowScope.ModelHubGridCard(
                     },
                     btnShape,
                 )
-                .clickable(enabled = !active && !incomplete && !downloading, onClick = onPrimaryAction),
+                .clickable(enabled = !active && !incomplete && !downloading && item.onlineEntry?.first?.canOneTapDownload != false, onClick = onPrimaryAction),
             contentAlignment = Alignment.Center,
         ) {
             Text(
