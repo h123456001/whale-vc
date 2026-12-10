@@ -29,6 +29,14 @@ class CatalogV2Test {
     @Test fun omittedSchemaDefaultsToLegacyV1() {
         assertEquals(1, Catalog.parse("""{"roles":[{"id":"a"}]}""")!!.schema)
     }
+    @Test fun nullSchemaDefaultsToLegacyCompatibility() {
+        assertEquals(1, Catalog.parse("""{"schema":null,"roles":[{"id":"a"}]}""")!!.schema)
+    }
+    @Test fun omittedSchemaWithV2FieldsInfersV2ForLicenseSafety() {
+        val entry = Catalog.parse("""{"roles":[{"id":"a","artifact":"qdq","license":"unknown"}]}""")!!
+        assertEquals(2, entry.schema)
+        assertFalse(entry.roles.single().canOneTapDownload)
+    }
     @Test fun schemaTwoIsAccepted() { assertEquals(2, Catalog.parse(role())!!.schema) }
     @Test fun unknownSchemaRejected() { assertNull(Catalog.parse(role(schema = 99))) }
     @Test fun schemaAsStringIsRejectedRatherThanDowngradedToV1() {
@@ -57,13 +65,15 @@ class CatalogV2Test {
         val entry = Catalog.parse(role(fields = JSONObject().put("license", " ")))!!.roles.single()
         assertFalse(entry.canOneTapDownload)
     }
-    @Test fun v1UndeclaredLicenseAlsoFailsClosed() {
+    @Test fun legacyV1UndeclaredLicenseRetainsDownloadCompatibility() {
         val entry = Catalog.parse(role(schema = 1))!!.roles.single()
-        assertFalse(entry.canOneTapDownload)
+        assertTrue(entry.canOneTapDownload)
     }
-    @Test fun placeholderLicenseCannotBypassDownloadComplianceGate() {
-        val entry = Catalog.parse(role(fields = JSONObject().put("license", "TBD")))!!.roles.single()
-        assertFalse(entry.canOneTapDownload)
+    @Test fun placeholderLicensesCannotBypassDownloadComplianceGate() {
+        listOf("TBD", "NOASSERTION", "unknown-license", "unknown (tbd)").forEach { placeholder ->
+            val entry = Catalog.parse(role(fields = JSONObject().put("license", placeholder)))!!.roles.single()
+            assertFalse("accepted placeholder license $placeholder", entry.canOneTapDownload)
+        }
     }
     @Test fun knownLicenseAllowsOneTapDownload() {
         val entry = Catalog.parse(role(fields = JSONObject().put("license", "MIT")))!!.roles.single()

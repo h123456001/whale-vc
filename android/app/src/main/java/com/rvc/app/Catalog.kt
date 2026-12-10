@@ -59,9 +59,9 @@ object Catalog {
         val mirrors: Map<String, String> = emptyMap(),
         val schema: Int = 1,
     ) {
-        /** One-tap is available only when the dataset gives a meaningful license declaration. */
+        /** A v2 catalog must declare a meaningful license before one-tap download. */
         val canOneTapDownload: Boolean
-            get() = hasMeaningfulLicense(license)
+            get() = schema < 2 || hasMeaningfulLicense(license)
     }
 
     data class CatalogData(
@@ -112,13 +112,27 @@ object Catalog {
         return issues
     }
 
-    private val NON_DECLARED_LICENSES = setOf("", "unknown", "tbd", "n/a", "na", "none", "null", "unlicensed", "proprietary", "all rights reserved", "-", "?")
+    private val NON_DECLARED_LICENSES = setOf("", "unknown", "tbd", "n/a", "na", "none", "null", "noassertion", "unlicensed", "proprietary", "all rights reserved", "-", "?")
 
-    private fun hasMeaningfulLicense(license: String?): Boolean =
-        !license.isNullOrBlank() && license.trim().lowercase() !in NON_DECLARED_LICENSES
+    private fun hasMeaningfulLicense(license: String?): Boolean {
+        val normalized = license?.trim()?.lowercase() ?: return false
+        return normalized !in NON_DECLARED_LICENSES && !normalized.startsWith("unknown")
+    }
+
+    private fun inferredLegacySchema(root: JSONObject): Int {
+        // Preserve schema-1 JSON that predates the version field, but fail closed if an unversioned
+        // payload already carries v2-only metadata such as artifact/licenseUrl/refF0Hz.
+        val v2Keys = setOf("refF0Hz", "recommendedPitch", "recommendedIndexRate", "licenseUrl", "artifact", "mirrors")
+        val roles = root.optJSONArray("roles") ?: return 1
+        for (i in 0 until roles.length()) {
+            val role = roles.optJSONObject(i) ?: continue
+            if (v2Keys.any { key -> role.has(key) && !role.isNull(key) }) return 2
+        }
+        return 1
+    }
 
     private fun schemaValue(root: JSONObject): Int? {
-        if (!root.has("schema")) return 1
+        if (!root.has("schema") || root.isNull("schema")) return inferredLegacySchema(root)
         val raw = root.opt("schema") as? Number ?: return null
         val value = raw.toDouble()
         if (!value.isFinite() || value % 1.0 != 0.0) return null

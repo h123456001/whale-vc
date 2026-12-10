@@ -450,7 +450,7 @@ private fun RowScope.ModelHubGridCard(
                 if (active) Modifier.border(1.4.dp, GlassPalette.Primary.copy(alpha = .78f), cardShape)
                 else Modifier,
             )
-                        .clickable(
+            .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = !incomplete && (item.localRole != null || item.onlineEntry?.first?.canOneTapDownload != false),
