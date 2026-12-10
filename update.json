@@ -1,10 +1,10 @@
 {
-  "tag": "v0.7.0",
-  "version": "0.7.0",
-  "version_code": 255,
-  "notes": "### 原生引擎与实时音频\n- 全原生 Kotlin + ONNX Runtime 48 kHz 流式引擎，提供标准档（300 ms）、省电档（500 ms）和高级档（250 ms）。\n- 支持 RMVPE / FCPE 音高后端、FIXED_FADE / SOLA2 拼接，并保留纯 CPU ORT 路径。\n- QNN NPU 组件按需下载，用户同意许可后才安装；APK 不内置高通专有 QNN 库。\n\n### 端上导入与基础模型\n- 支持标准 RVC `.pth` 与可选 `.index` 直接在手机上导入，一次生成标准档和省电档，导入过程显示 0%–100% 阶段进度。\n- 模型页顶栏 `+ 导入` 自动识别 `.pth` / `.zip`；设置页提供 HuBERT、RMVPE、FCPE 基础模型的本地导入和用户主动下载。\n- 基础模型下载和导入执行文件大小、SHA-256 与 ONNX 结构校验。\n\n### 新装引导与稳定性\n- 新增麦克风、全部文件访问、后台电池无限制、常驻通知四项必选权限门禁，并提供应用内更新安装和系统权限总览快捷入口。\n- 启动变声主动申请麦克风权限；失败状态不再被正常停机提示覆盖；停机尾块拒收不会误报特征失败。\n- 原生引擎高级设置默认折叠，常用档位与必选基础模型状态保持清晰可见。\n\n### 工程与合规\n- APK 瘦身约 78.2%（按上一版 85.39 MiB 与本版约 18.6 MiB 的同单位估算；正式签名 Release 的精确大小和 SHA-256 以发版工作流实测为准）。\n- CI JVM 测试棘轮提升至 371 项，要求 0 fail / 0 error / 0 skip。\n- 保留 MicMask（GPL-3.0）、Shizuku API（Apache-2.0）等第三方归属说明。",
-  "apk_url": "https://github.com/weijievpl/whale-vc/releases/download/v0.7.0/app-release.apk",
-  "size": 19502768,
-  "sha256": "1566a602840974adef8eff2514fdfd1af6e6e6cb91ebafbffb02e5b51913f294",
+  "tag": "v0.8.0",
+  "version": "0.8.0",
+  "version_code": 256,
+  "notes": "### 视觉与悬浮工作台（PR #71）\n- 接入 `Kyant0/backdrop-android:2.0.0`（Apache-2.0），实现背景高斯模糊穿透与水滴折射底栏；拖动时实时高亮图标、抬手提交页面切换。\n- 新增顶部挖孔定位的黑曜石灵动岛：横竖屏重算居中、窄屏铺满/宽屏最大420dp居中、展开点外自动收起、4秒静止隐退；支持仅手点、仅音量键、混合三种触发模式与四格音效板。\n- 新增自定义照片背景、主题色提取与跟随主题色的视觉控件。\n- 新增默认关闭的Root物理音量键输入轨：先验证su授权，再经Root读取匹配设备；仅处理音量上下键码，并与零读屏Accessibility轨互斥；Root状态在前台恢复时重探。\n\n### 实时音频与音效（PR #72）\n- 新增48 kHz音效板/语音包，支持叠加播放与压麦播放，共享混音总线与软限幅。\n- 新增本地黑胶流式伴奏、Android官方 `MediaSession` 播放器控制和环境残差延时对齐；可选Silero VAD。\n- 新增语音自标定与Echidna机架预设；第三方音源/模型仍由用户提供或按需取得。\n\n### 性能与工具（PR #73）\n- GTCRN轻量降噪模型按需下载/导入并做SHA-256校验，不随APK打包；新增参考视频/音频提取角色档案和双口径延迟HUD。\n- `.pth`导入增加按需单档快编、内存权重复用与批量激活扫描；`SharedDownloader`支持最多4线程HTTP Range分片与断点续传。\n- CI纯JVM测试棘轮提升至**632项**，0 failures / 0 errors / 0 skipped；补齐Backdrop、SmartIsland、GTCRN、Echidna等第三方声明和限制。",
+  "apk_url": "https://github.com/weijievpl/whale-vc/releases/download/v0.8.0/app-release.apk",
+  "size": 19723144,
+  "sha256": "cfc93d85e6f6d3787c96110e60a776c84b93c067a0e07baa6ca57e95b924ec3c",
   "page_url": "https://github.com/weijievpl/whale-vc/releases"
 }
