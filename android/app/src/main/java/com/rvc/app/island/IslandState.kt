@@ -12,13 +12,27 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class IslandTriggerSource { TOUCH, VOLUME_KEY }
+
+enum class IslandTriggerMode(val storageValue: String) {
+    TOUCH_ONLY("touch_only"),
+    VOLUME_KEY_ONLY("volume_key_only"),
+    HYBRID("hybrid");
+
+    companion object {
+        fun fromStorage(value: String?): IslandTriggerMode = entries.firstOrNull { it.storageValue == value } ?: HYBRID
+    }
+}
+
 sealed interface IslandCommand {
     data object ToggleExpand : IslandCommand
+    data class TriggerToggle(val source: IslandTriggerSource) : IslandCommand
     data object ToggleBypass : IslandCommand
     data object ToggleEngine : IslandCommand
     data class SelectVoice(val roleId: String) : IslandCommand
     data class SetExpanded(val expanded: Boolean) : IslandCommand
     data class SetFloating(val enabled: Boolean) : IslandCommand
+    data class SetTriggerMode(val mode: IslandTriggerMode) : IslandCommand
     data class Move(val x: Int, val y: Int) : IslandCommand
 }
 
@@ -31,6 +45,7 @@ data class IslandSnapshot(
     val voiceRoles: List<Pair<String, String>> = emptyList(),
     val statusText: String = "鲸变已就绪",
     val latencyText: String = "",
+    val triggerMode: IslandTriggerMode = IslandTriggerMode.HYBRID,
 )
 
 object IslandStateBus {

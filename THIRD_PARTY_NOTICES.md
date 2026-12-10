@@ -33,7 +33,8 @@ The WhaleVC liquid-glass navigation and floating-island UI are independently imp
 
 - **Silero VAD 6.3** — https://github.com/snakers4/silero-vad, MIT License. The optional `silero_vad_16k_op15.onnx` is user-requested download/import only; SHA-256 is verified before installation. It is not bundled in the APK. No attribution to upstream is implied for WhaleVC's independent adapter code.
 - **Android MediaSession / MediaCodec / MediaExtractor** — Android platform APIs, Apache-2.0/AOSP; used for optional system-player controls and local audio decoding. No third-party music login or account API is used.
-- **WhaleVC soundboard, vinyl streaming, residual alignment, VAD adapter, voice calibration and Echidna preset code** — original WhaleVC GPL-3.0 code; no FFmpeg or additional native dependency is introduced by these modules.
+- **GTCRN denoiser** — https://github.com/Xiaobin-Rong/gtcrn, MIT License. The optional `gtcrn_simple.onnx` model is fetched from the sherpa-onnx release project (https://github.com/k2-fsa/sherpa-onnx) only on request or imported by the user; SHA-256 is verified before use and the model is not bundled in the APK.
+- **Echidna DSP preset asset** — https://github.com/supermarsx/echidna. `libech_dsp.so` is subject to a non-commercial restriction; WhaleVC discloses this dependency and plans complete replacement in v0.8.x. Do not redistribute it for commercial use unless separately authorized.
 
 
 以下组件**不包含在本仓库/APK/catalog 中**,仅供用户本地自行处理时知悉:
@@ -54,6 +55,7 @@ The WhaleVC liquid-glass navigation and floating-island UI are independently imp
 | androidx.activity:activity-compose | AndroidX | Apache-2.0 | Compose Activity 集成 |
 | androidx.lifecycle:lifecycle-viewmodel-compose | AndroidX | Apache-2.0 | ViewModel + Compose 集成 |
 | androidx.navigationevent:navigationevent-compose | AndroidX | Apache-2.0 | Overlay 组件返回事件分发 |
+| io.github.kyant0:backdrop-android:2.0.0 | Kyant0/AndroidLiquidGlass | Apache-2.0 | 原版Backdrop Compose运行库；本项目锁定2.0.0，不包含2.0.2 |
 | Compose Multiplatform(org.jetbrains.compose) | JetBrains | Apache-2.0 | Compose 运行时/基础组件(1.11.1) |
 | ONNX Runtime | microsoft/onnxruntime | MIT | `libonnxruntime.so` |
 | LLVM libc++ | LLVM 项目 | Apache-2.0 + LLVM 例外 | `libc++.so` |

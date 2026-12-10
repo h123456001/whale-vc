@@ -30,4 +30,41 @@ internal object LiquidGlassPolicies {
         SpringTarget(1f, 1000f, .001f), SpringTarget(.6f, 250f, .001f), SpringTarget(.7f, 250f, .001f),
     )
 }
+
+/** Pointer-independent drag policy: track continuously, commit selection only on release. */
+internal class ReleaseCommitDrag {
+    var dragPosition: Float = 0f
+        private set
+    var lastSlot: Int = 0
+        private set
+    private var widthPx: Float = 0f
+    private var count: Int = 1
+    private var active = false
+
+    fun onDown(xPx: Float, widthPx: Float, tabsCount: Int): Int {
+        this.widthPx = widthPx.coerceAtLeast(0f)
+        this.count = tabsCount.coerceAtLeast(1)
+        val unit = this.widthPx / this.count
+        val initialPos = if (unit > 0f) (xPx / unit).coerceIn(0f, this.count - 0.0001f) else 0f
+        dragPosition = initialPos
+        lastSlot = initialPos.toInt().coerceIn(0, this.count - 1)
+        active = true
+        return lastSlot
+    }
+
+    fun onMove(xPx: Float): Int {
+        if (!active) return lastSlot
+        val unit = widthPx / count
+        dragPosition = if (unit > 0f) (xPx / unit).coerceIn(0f, count - 0.0001f) else 0f
+        lastSlot = dragPosition.toInt().coerceIn(0, count - 1)
+        return lastSlot
+    }
+
+    fun onRelease(): Int {
+        active = false
+        return lastSlot
+    }
+
+    fun isActive(): Boolean = active
+}
 internal data class SpringTarget(val dampingRatio: Float, val stiffness: Float, val visibilityThreshold: Float)

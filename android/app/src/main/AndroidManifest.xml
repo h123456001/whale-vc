@@ -89,6 +89,7 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/volume_key_accessibility" />
         </service>
         <service android:name=".island.IslandOverlayService" android:exported="false" />
+        <service android:name=".hotkey.RootInputService" android:exported="false" />
 
         <!-- Optional, user-enabled; onNotificationPosted is intentionally empty. -->
         <service

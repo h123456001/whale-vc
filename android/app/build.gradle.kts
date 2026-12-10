@@ -137,6 +137,7 @@ android {
 }
 
 dependencies {
+    implementation("io.github.kyant0:backdrop-android:2.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20160810")
 

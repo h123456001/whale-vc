@@ -130,7 +130,17 @@ fun GlassSettingsScreen(
     val settingsContext = androidx.compose.ui.platform.LocalContext.current
     val themeStore = remember(settingsContext) { com.rvc.app.theme.CustomThemeStore(settingsContext) }
     var customBackground by remember { mutableStateOf(themeStore.image() != null) }
-    var islandEnabled by remember { mutableStateOf(settingsContext.getSharedPreferences("island", 0).getBoolean("enabled", false)) }
+    var islandEnabled by remember { mutableStateOf(settingsContext.getSharedPreferences("island", 0).getBoolean("enabled", false) && android.provider.Settings.canDrawOverlays(settingsContext)) }
+    var islandTriggerMode by remember { mutableStateOf(com.rvc.app.island.IslandOverlayService.triggerMode(settingsContext)) }
+    var rootInputEnabled by remember { mutableStateOf(com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)) }
+    var enableIslandAfterPermission by remember { mutableStateOf(false) }
+    val islandPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val granted = android.provider.Settings.canDrawOverlays(settingsContext)
+        islandEnabled = granted && enableIslandAfterPermission
+        enableIslandAfterPermission = false
+        settingsContext.getSharedPreferences("island", 0).edit().putBoolean("enabled", islandEnabled).apply()
+        com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext, islandEnabled)
+    }
     val photoImportScope = rememberCoroutineScope()
     val blurDp by com.rvc.app.theme.CustomThemeStore.blurDp.collectAsState()
     val overlayAlpha by com.rvc.app.theme.CustomThemeStore.overlayAlpha.collectAsState()
@@ -143,7 +153,12 @@ fun GlassSettingsScreen(
         }
     }
     DisposableEffect(lifecycleOwner, settingsContext) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) refreshHotkeyEnabled() }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) {
+            refreshHotkeyEnabled()
+            rootInputEnabled = com.rvc.app.hotkey.RootInputTransport.isEnabled(settingsContext)
+            islandEnabled = settingsContext.getSharedPreferences("island",0).getBoolean("enabled",false) && android.provider.Settings.canDrawOverlays(settingsContext)
+            islandTriggerMode = com.rvc.app.island.IslandOverlayService.triggerMode(settingsContext)
+        } }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
@@ -456,9 +471,9 @@ fun GlassSettingsScreen(
                 GlassActionButton("恢复极光", onClick = { themeStore.clear(); customBackground = false }, modifier = Modifier.weight(1f))
             }
             Text("背景模糊 ${blurDp.toInt()}dp", fontSize=12.sp, color=GlassPalette.Ink2)
-            Slider(value=blurDp, onValueChange={ themeStore.setBlur(it) }, valueRange=0f..25f, modifier=Modifier.fillMaxWidth())
+            com.rvc.app.theme.PhotoThemeSlider(value=blurDp, valueRange=0f..25f, onValueChange=themeStore::setBlur)
             Text("蒙层压暗 ${(overlayAlpha*100).toInt()}%", fontSize=12.sp, color=GlassPalette.Ink2)
-            Slider(value=overlayAlpha, onValueChange={ themeStore.setOverlay(it) }, valueRange=0f..1f, modifier=Modifier.fillMaxWidth())
+            com.rvc.app.theme.PhotoThemeSlider(value=overlayAlpha, valueRange=0f..1f, onValueChange=themeStore::setOverlay)
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 listOf(0xFFEC6A4A,0xFF5B8CFF,0xFFF27297,0xFFD56BFF,0xFF2FD3A6,0xFF1A1A22).forEach { color ->
                     androidx.compose.foundation.layout.Box(Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(99.dp)).background(androidx.compose.ui.graphics.Color(color)).clickable {
@@ -468,11 +483,42 @@ fun GlassSettingsScreen(
                 }
             }
             SettingsSwitchRow(title="灵动岛悬浮工作台", subtitle="悬浮窗授权后，随音频服务运行", checked=islandEnabled, onCheckedChange={ enabled ->
-                islandEnabled=enabled
-                settingsContext.getSharedPreferences("island",0).edit().putBoolean("enabled",enabled).apply()
-                com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext,enabled)
+                if (!enabled) {
+                    islandEnabled = false
+                    enableIslandAfterPermission = false
+                    settingsContext.getSharedPreferences("island",0).edit().putBoolean("enabled",false).apply()
+                    com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext,false)
+                } else if (android.provider.Settings.canDrawOverlays(settingsContext)) {
+                    islandEnabled = true
+                    settingsContext.getSharedPreferences("island",0).edit().putBoolean("enabled",true).apply()
+                    com.rvc.app.island.IslandOverlayService.setEnabled(settingsContext,true)
+                } else {
+                    islandEnabled = false
+                    enableIslandAfterPermission = true
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:${settingsContext.packageName}"))
+                    islandPermissionLauncher.launch(intent)
+                }
             })
-            SettingsSwitchRow(title="物理音量键盲操（可选）", subtitle="需在系统无障碍中手动启用；仅接收音量键，不读取屏幕", checked=hotkeyEnabled, onCheckedChange={
+            Text("灵动岛触发模式", fontSize=13.sp, color=GlassPalette.Ink2)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                M3EngineChoice(com.rvc.app.island.IslandTriggerMode.TOUCH_ONLY.storageValue, "仅手点", "触摸展开", islandTriggerMode.storageValue, { value ->
+                    islandTriggerMode = com.rvc.app.island.IslandTriggerMode.fromStorage(value)
+                    com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
+                }, Modifier.weight(1f))
+                M3EngineChoice(com.rvc.app.island.IslandTriggerMode.VOLUME_KEY_ONLY.storageValue, "仅音量键", "隐身盲操", islandTriggerMode.storageValue, { value ->
+                    islandTriggerMode = com.rvc.app.island.IslandTriggerMode.fromStorage(value)
+                    com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
+                }, Modifier.weight(1f))
+                M3EngineChoice(com.rvc.app.island.IslandTriggerMode.HYBRID.storageValue, "混合", "手点+音量键", islandTriggerMode.storageValue, { value ->
+                    islandTriggerMode = com.rvc.app.island.IslandTriggerMode.fromStorage(value)
+                    com.rvc.app.island.IslandOverlayService.setTriggerMode(settingsContext, islandTriggerMode)
+                }, Modifier.weight(1f))
+            }
+            SettingsSwitchRow(title="Root 免无障碍音量键监听（需 Root）", subtitle="默认关闭 · 读物理输入键码，不读取屏幕", checked=rootInputEnabled, onCheckedChange={ enabled ->
+                val started = com.rvc.app.hotkey.RootInputService.setEnabled(settingsContext, enabled)
+                rootInputEnabled = enabled && started
+            })
+            SettingsSwitchRow(title="物理音量键盲操（可选）", subtitle="无障碍兜底 · 仅接收音量键，不读取屏幕", checked=hotkeyEnabled, onCheckedChange={
                 settingsContext.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
             })
         } }

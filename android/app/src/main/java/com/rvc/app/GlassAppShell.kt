@@ -69,6 +69,8 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.rvc.app.ui.liquid.WhaleSlidingBottomBar
 import com.rvc.app.island.IslandCommand
 import com.rvc.app.island.IslandStateBus
@@ -108,7 +110,7 @@ private enum class GlassTab(val label: String, val icon: ImageVector) {
  * 所有六种 skin × theme 组合共享本体尺寸、项目槽位、indicator 形状和动效。
  */
 internal object GlassBottomNavGeometry {
-    val BarHeight: Dp = 64.dp
+    val BarHeight: Dp = 66.dp
     val HorizontalInset: Dp = 18.dp
     // True concentric capsule: outer R=32dp, inner R=26dp -> symmetric 6dp gap on top/bottom/left/right.
     val IndicatorHeight: Dp = 52.dp
@@ -181,6 +183,7 @@ fun GlassAppShell(
     val themeBlur by com.rvc.app.theme.CustomThemeStore.blurDp.collectAsState()
     val themeOverlay by com.rvc.app.theme.CustomThemeStore.overlayAlpha.collectAsState()
     val themePhoto = remember(themeStore, themeVersion) { themeStore.image()?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath)?.asImageBitmap() } }
+    val rootBackdrop = rememberLayerBackdrop()
     val skin by vm.glassSkin.collectAsStateWithLifecycle()
     val themeMode by vm.glassThemeMode.collectAsStateWithLifecycle()
     val reduceMotion by vm.glassReduceMotion.collectAsStateWithLifecycle()
@@ -309,6 +312,7 @@ fun GlassAppShell(
             label = "glass-page",
             modifier = Modifier
                 .fillMaxSize()
+                .layerBackdrop(rootBackdrop)
                 .padding(bottom = GlassBottomNavGeometry.BarHeight + safeBottom + 8.dp)
                 .fadeVerticalEdges(topHeight = safeTop + 24.dp, bottomHeight = 40.dp),
         ) { index ->
@@ -369,6 +373,7 @@ fun GlassAppShell(
                 selectedIndex = current,
                 onSelected = { current = it },
                 tabsCount = tabs.size,
+                backdrop = rootBackdrop,
                 modifier = Modifier.fillMaxSize(),
             ) { index, selected ->
                 val tab = tabs[index]
