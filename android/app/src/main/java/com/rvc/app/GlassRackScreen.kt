@@ -67,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -104,6 +103,21 @@ fun GlassRackScreen(
         label = "rack-content-alpha",
     )
     val activeModuleCount = listOf(hpOn, gateOn, eqOn, compOn).count { it }
+    // 预设胶囊的选中态不靠本地 remember，而是拿实时参数反查——用户手改任何一个
+    // 滑杆，选中态就会自动熄灭，不会出现"显示已选中但参数早被改过"的假高亮。
+    val liveRackParams = EchidnaRack.Params(
+        gateOn = gateOn,
+        gateThresholdDb = gateTh,
+        eqOn = eqOn,
+        eqGains = eqGains,
+        compOn = compOn,
+        compThresholdDb = compTh,
+        compRatio = compRatio,
+        compMakeupDb = compMakeup,
+        highpassOn = hpOn,
+        highpassHz = hpHz,
+    )
+    val activePreset = EchidnaRackPresets.all.firstOrNull { EchidnaRackPresets.matches(it, liveRackParams) }
 
     Column(
         modifier = Modifier
@@ -136,20 +150,30 @@ fun GlassRackScreen(
         }
 
         GlassEntrance(1) {
-            Column(verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                Text("广播级机架预设",fontSize=12.sp,color=GlassPalette.Ink2,modifier=Modifier.padding(start=6.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement=Arrangement.spacedBy(AudioPanelTokens.InnerGapDp.dp)) {
+                Text("广播级机架预设",fontSize=AudioPanelTokens.GroupHintSp.sp,color=GlassPalette.Ink2,modifier=Modifier.padding(start=6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                     EchidnaRackPresets.all.forEach { preset ->
-                        TextButton(text=preset.title,onClick={
-                            val p=EchidnaRackPresets.safeParams(preset)
-                            vm.setRackEnabled(preset.id!=EchidnaRackPresets.Id.BYPASS)
-                            vm.setHighpassOn(p.highpassOn);vm.setHighpassHz(p.highpassHz)
-                            vm.setGateOn(p.gateOn);vm.setGateThresholdDb(p.gateThresholdDb)
-                            vm.setEqOn(p.eqOn);p.eqGains.forEachIndexed{ i,g->vm.setEqGain(i,g) }
-                            vm.setCompOn(p.compOn);vm.setCompThresholdDb(p.compThresholdDb);vm.setCompRatio(p.compRatio);vm.setCompMakeupDb(p.compMakeupDb)
-                        })
+                        GlassSelectableCapsule(
+                            text = preset.title,
+                            selected = preset.id == activePreset?.id,
+                            onClick = {
+                                val p=EchidnaRackPresets.safeParams(preset)
+                                vm.setRackEnabled(preset.id!=EchidnaRackPresets.Id.BYPASS)
+                                vm.setHighpassOn(p.highpassOn);vm.setHighpassHz(p.highpassHz)
+                                vm.setGateOn(p.gateOn);vm.setGateThresholdDb(p.gateThresholdDb)
+                                vm.setEqOn(p.eqOn);p.eqGains.forEachIndexed{ i,g->vm.setEqGain(i,g) }
+                                vm.setCompOn(p.compOn);vm.setCompThresholdDb(p.compThresholdDb);vm.setCompRatio(p.compRatio);vm.setCompMakeupDb(p.compMakeupDb)
+                            },
+                        )
                     }
                 }
+                Text(
+                    text = activePreset?.subtitle ?: "点选预设快速套用；手改任一滑杆即回到自定义参数",
+                    fontSize = 10.sp,
+                    color = GlassPalette.Ink3,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
             }
         }
         // ===== 总开关卡 =====
@@ -361,7 +385,9 @@ fun GlassRackScreen(
                 }
             }
         }
-        GlassEntrance(5) { Column(Modifier.fillMaxWidth().glassMaterialCard()) { AudioExperiencePanel(onApplyCalibration=vm::applyVoiceCalibration,canCalibrate=!halActive,vm=vm) } }
+        // 音频体验区：面板内部已是 6 张独立磨砂子卡，外层不再套一层玻璃卡
+        // （玻璃套玻璃会把两层半透明叠成一片灰雾，正是本轮要消灭的"脏"观感）。
+        GlassEntrance(5) { AudioExperiencePanel(onApplyCalibration=vm::applyVoiceCalibration,canCalibrate=!halActive,vm=vm) }
     }
 }
 

@@ -50,8 +50,19 @@ object Catalog {
         val files: Map<String, RoleFile>,
         val author: String? = null,
         val desc: String = "",
-        val sr: Int = 0
-    )
+        val sr: Int = 0,
+        val refF0Hz: Float? = null,
+        val recommendedPitch: Int = 0,
+        val recommendedIndexRate: Float = 0.75f,
+        val licenseUrl: String? = null,
+        val artifact: String = "pth",
+        val mirrors: Map<String, String> = emptyMap(),
+        val schema: Int = 1,
+    ) {
+        /** A v2 catalog must declare a meaningful license before one-tap download. */
+        val canOneTapDownload: Boolean
+            get() = schema < 2 || hasMeaningfulLicense(license)
+    }
 
     data class CatalogData(
         val schema: Int,
@@ -101,12 +112,45 @@ object Catalog {
         return issues
     }
 
+    private val NON_DECLARED_LICENSES = setOf("", "unknown", "tbd", "n/a", "na", "none", "null", "noassertion", "unlicensed", "proprietary", "all rights reserved", "-", "?")
+
+    private fun hasMeaningfulLicense(license: String?): Boolean {
+        val normalized = license?.trim()?.lowercase() ?: return false
+        return normalized !in NON_DECLARED_LICENSES && !normalized.startsWith("unknown")
+    }
+
+    private fun inferredLegacySchema(root: JSONObject): Int {
+        // Preserve schema-1 JSON that predates the version field, but fail closed if an unversioned
+        // payload already carries v2-only metadata such as artifact/licenseUrl/refF0Hz.
+        val v2Keys = setOf("refF0Hz", "recommendedPitch", "recommendedIndexRate", "licenseUrl", "artifact", "mirrors")
+        val roles = root.optJSONArray("roles") ?: return 1
+        for (i in 0 until roles.length()) {
+            val role = roles.optJSONObject(i) ?: continue
+            if (v2Keys.any { key -> role.has(key) && !role.isNull(key) }) return 2
+        }
+        return 1
+    }
+
+    private fun schemaValue(root: JSONObject): Int? {
+        if (!root.has("schema") || root.isNull("schema")) return inferredLegacySchema(root)
+        val raw = root.opt("schema") as? Number ?: return null
+        val value = raw.toDouble()
+        if (!value.isFinite() || value % 1.0 != 0.0) return null
+        return value.toInt().takeIf { it == 1 || it == 2 }
+    }
+
     internal fun shouldAllowEmptyRolesOnly(issues: List<CheckIssue>, root: JSONObject?): Boolean =
         issues.isNotEmpty() && issues.all {
             it.level == CheckIssue.Level.ERROR && it.message == "清单中没有任何角色"
-        } && root?.optInt("schema") == 1 && (root.optJSONArray("shared")?.length() ?: 0) > 0
+        } && root != null && schemaValue(root) != null && (root.optJSONArray("shared")?.length() ?: 0) > 0
 
-    private fun parseRoleFile(f: JSONObject): RoleFile {
+    private fun canonicalSha256(raw: String, schema: Int): String? {
+        // v1 historically normalized hex case; preserve that wire-compatibility. v2 is canonical lowercase.
+        val normalized = if (schema == 1) raw.lowercase() else raw
+        return normalized.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+    }
+
+    private fun parseRoleFile(f: JSONObject, schema: Int): RoleFile {
         val mirrors = mutableMapOf<String, String>()
         val m = f.optJSONObject("mirrors") ?: JSONObject()
         val mKeys = m.keys()
@@ -116,8 +160,8 @@ object Catalog {
         }
         require(mirrors.size <= 16) { "角色镜像过多" }
         val roleSize = f.optLong("size")
-        val roleSha = f.optString("sha256").lowercase()
-        require(roleSize in 1..MAX_CATALOG_DOWNLOAD_BYTES && roleSha.matches(Regex("[0-9a-f]{64}"))) {
+        val roleSha = canonicalSha256(f.optString("sha256"), schema)
+        require(roleSize in 1..MAX_CATALOG_DOWNLOAD_BYTES && roleSha != null) {
             "角色目录中的大小或 SHA-256 无效"
         }
         val partsJson = f.optJSONArray("parts") ?: JSONArray()
@@ -160,7 +204,7 @@ object Catalog {
                     if (issues.any { it.level == CheckIssue.Level.ERROR } && !allowEmptyRoles) {
                         throw IllegalArgumentException(issues.filter { it.level == CheckIssue.Level.ERROR }.joinToString("; ") { it.message })
                     }
-                    if (allowEmptyRoles) Log.w(TAG, "catalog has no roles; allowing schema=1 shared-only catalog")
+                    if (allowEmptyRoles) Log.w(TAG, "catalog has no roles; allowing a supported shared-only catalog")
                     parse(text)
                 } else {
                     Log.w(TAG, "fetch ${src.name} code=${conn.responseCode}")
@@ -195,6 +239,7 @@ object Catalog {
         return try {
             val root = JSONObject(text)
 
+            val schema = schemaValue(root) ?: throw IllegalArgumentException("不支持或格式无效的目录 schema")
             val devices = mutableMapOf<String, Device>()
             val dObj = root.optJSONObject("devices") ?: JSONObject()
             val dKeys = dObj.keys()
@@ -219,8 +264,8 @@ object Catalog {
                 require(shared.size < MAX_CATALOG_ENTRIES) { "目录共享件条目过多" }
                 require(mirrors.size <= 16) { "共享件镜像过多" }
                 val sharedSize = o.optLong("size")
-                val sharedSha = o.optString("sha256").lowercase()
-                require(sharedSize in 1..MAX_CATALOG_DOWNLOAD_BYTES && sharedSha.matches(Regex("[0-9a-f]{64}"))) {
+                val sharedSha = canonicalSha256(o.optString("sha256"), schema)
+                require(sharedSize in 1..MAX_CATALOG_DOWNLOAD_BYTES && sharedSha != null) {
                     "共享件目录中的大小或 SHA-256 无效"
                 }
                 shared.add(SharedEntry(
@@ -247,25 +292,48 @@ object Catalog {
                     val key = fKeys.next()
                     val f = fo.getJSONObject(key)
                     require(files.size < MAX_CATALOG_ENTRIES) { "角色文件目录条目过多" }
-                    files[key] = parseRoleFile(f)
+                    files[key] = parseRoleFile(f, schema)
                 }
+                val roleMirrors = mutableMapOf<String, String>()
+                val roleMirrorObject = o.optJSONObject("mirrors") ?: JSONObject()
+                val roleMirrorKeys = roleMirrorObject.keys()
+                while (roleMirrorKeys.hasNext()) {
+                    val mirrorKey = roleMirrorKeys.next()
+                    SharedDownloader.validateHttpsSource(mirrorKey, roleMirrorObject.optString(mirrorKey))
+                        ?.let { roleMirrors[mirrorKey] = it.url }
+                }
+                require(roleMirrors.size <= 16) { "角色镜像过多" }
+                val refF0 = (o.opt("refF0Hz") as? Number)?.toFloat()
+                    ?.takeIf { it.isFinite() && it in 70f..500f }
+                val rawIndexRate = (o.opt("recommendedIndexRate") as? Number)?.toFloat()
+                val indexRate = rawIndexRate?.takeIf { it.isFinite() && it in 0f..1f } ?: 0.75f
+                val rawArtifact = o.optString("artifact", "pth").trim().lowercase()
+                val artifact = rawArtifact.takeIf { it == "pth" || it == "qdq" } ?: "pth"
+                val roleLicense = o.optString("license").trim().ifEmpty { null }
                 roles.add(RoleEntry(
                     id = o.optString("id"),
                     name = o.optString("name"),
-                    license = o.optString("license").ifEmpty { null },
+                    license = roleLicense,
                     permission = o.optString("permission", "local-only"),
                     sourceAuthor = o.optString("source_author").ifEmpty { null },
                     files = files,
                     author = o.optString("author").takeIf { it.isNotBlank() },
                     desc = o.optString("desc", ""),
-                    sr = o.optInt("sr", 0).takeIf { it in setOf(32000, 40000, 48000) } ?: 0
+                    sr = o.optInt("sr", 0).takeIf { it in setOf(32000, 40000, 48000) } ?: 0,
+                    refF0Hz = refF0,
+                    recommendedPitch = o.optInt("recommendedPitch", 0).coerceIn(-24, 24),
+                    recommendedIndexRate = indexRate,
+                    licenseUrl = o.optString("licenseUrl").takeIf { it.isNotBlank() && it.startsWith("https://", true) },
+                    artifact = artifact,
+                    mirrors = roleMirrors,
+                    schema = schema,
                 ))
             }
             val pitchArray = root.optJSONArray("pitch") ?: JSONArray()
             require(pitchArray.length() <= MAX_CATALOG_ENTRIES) { "pitch 目录条目过多" }
-            val pitch = (0 until pitchArray.length()).map { i -> parseRoleFile(pitchArray.getJSONObject(i)) }
+            val pitch = (0 until pitchArray.length()).map { i -> parseRoleFile(pitchArray.getJSONObject(i), schema) }
 
-            CatalogData(root.optInt("schema"), root.optString("app_min_version", "0.0.0"),
+            CatalogData(schema, root.optString("app_min_version", "0.0.0"),
                 devices, shared, roles, pitch)
         } catch (e: Exception) {
             Log.w(TAG, "parse failed: $e")

@@ -1,0 +1,278 @@
+/*
+ * Copyright (C) 2026 WhaleVC contributors
+ * SPDX-License-Identifier: GPL-3.0-only
+ */
+package com.rvc.app
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.Text
+
+/*
+ * v0.9.0 旗舰 UI · 磨砂玻璃微胶囊 + 音频面板分区子卡
+ *
+ * 为什么单独立一个文件：
+ *   1. AudioExperiencePanel 与 GlassRackScreen 都要用同一套胶囊语言，不能各写一份
+ *      （各写一份就会漂移成两种圆角/两种描边，正是本轮要消灭的"丑白按钮"来源）；
+ *   2. 视觉参数必须能被纯 JVM 单测钉住。Compose 的 Color/dp 在无 Android 的
+ *      JVM 单测里不可断言，所以真正的数值放进 [GlassCapsulePolicy] /
+ *      [AudioPanelTokens] 两个纯 Kotlin 对象，Composable 只做"读令牌 → 画"。
+ *      这样 `UiTokenAndPresetTest` 断言的就是 UI 真正使用的那份常量，不是影子副本。
+ *
+ * 令牌来源（任务书 PR #77 §交付1.1）：
+ *   · 未选态：GlassPalette.wellBackground() 底色 + 0.8dp GlassPalette.wellBorder() 描边
+ *   · 选中态：GlassPalette.Primary.copy(alpha = 0.16f) 底色 + 1dp Primary 描边 + Primary 字色
+ *   · 组标题 13.5sp Bold / 副说明 11sp；组距 10dp / 组内距 8dp
+ */
+
+/** 音频面板六大功能块。枚举而不是散落字符串：漏一个/重名一个，单测立刻红。 */
+internal enum class AudioCardKey { SOUNDBOARD, DENOISE, GTCRN, CALIBRATION, VINYL, SYSTEM_PLAYER }
+
+/** 纯视觉常量：无 Compose 依赖，可直接在 JVM 单测里断言。 */
+internal object AudioPanelTokens {
+    /** 组标题字号（任务书：13.5sp Bold）。 */
+    const val GroupTitleSp = 13.5f
+    /** 组副说明字号（任务书：11sp）。 */
+    const val GroupHintSp = 11f
+    /** 组与组之间（子卡之间）的呼吸感间距。 */
+    const val GroupGapDp = 10
+    /** 组内控件之间的间距。 */
+    const val InnerGapDp = 8
+    /** 子卡内边距。 */
+    const val CardPaddingDp = 14
+
+    /** 一张子卡的纯数据描述（标题 + 一句人话副说明）。 */
+    data class Card(val key: AudioCardKey, val title: String, val hint: String)
+
+    /** 六大功能块，顺序即渲染顺序。 */
+    val cards: List<Card> = listOf(
+        Card(AudioCardKey.SOUNDBOARD, "音效板 / 语音包", "4 个槽位 · 叠加或压麦试播，可随时停止"),
+        Card(AudioCardKey.DENOISE, "降噪与环境音", "RNNoise 残差底噪 + Silero VAD 人声门限"),
+        Card(AudioCardKey.GTCRN, "GTCRN AI 降噪（实验）", "16kHz 模型 · 高频直通，推理失败自动回原声"),
+        Card(AudioCardKey.CALIBRATION, "一键声纹自标定", "参考声纹 → 三套音域方案，应用后写入音色参数"),
+        Card(AudioCardKey.VINYL, "黑胶 / 本地伴奏", "本地流式播放 · 音量与循环独立于变声"),
+        Card(AudioCardKey.SYSTEM_PLAYER, "系统播放器联动", "需授权通知访问 · 未授权静默降级纯本地"),
+    )
+
+    fun card(key: AudioCardKey): Card = cards.first { it.key == key }
+}
+
+/** 胶囊视觉策略：纯函数 + 常量，Composable 与单测共用同一份口径。 */
+internal object GlassCapsulePolicy {
+    /** 选中态主色底 alpha（任务书：Primary.copy(alpha = 0.16f)）。 */
+    const val SelectedFillAlpha = 0.16f
+    /** 选中态描边宽度。 */
+    const val SelectedBorderDp = 1.0f
+    /** 未选态描边宽度。 */
+    const val UnselectedBorderDp = 0.8f
+    /** 禁用态文字/内容 alpha。 */
+    const val DisabledContentAlpha = 0.38f
+    /** 禁用态底色相对未选态的 alpha 倍率（未选态底色本身自带 alpha，故用倍率而非绝对值）。 */
+    const val DisabledFillScale = 0.55f
+    /** 胶囊可视高度（"微"胶囊，保持紧凑）。 */
+    const val VisualHeightDp = 36f
+    /** 无障碍最小可点区域：可视高度只有 36dp，触摸区必须撑到 48dp。 */
+    const val TouchTargetDp = 48f
+    const val HorizontalPaddingDp = 14f
+    const val VerticalPaddingDp = 7f
+    /** 胶囊文字字号。 */
+    const val LabelSp = 12.5f
+
+    /**
+     * 底色 alpha。
+     *
+     * 未选态返回 1f：因为 [GlassPalette.wellBackground] 本身就是带 alpha 的槽底色，
+     * 再乘一次会把浅色模式压到几乎透明（老板反馈的"玻璃看不出来"）。
+     */
+    fun fillAlpha(selected: Boolean, enabled: Boolean): Float = when {
+        !enabled -> DisabledFillScale
+        selected -> SelectedFillAlpha
+        else -> 1f
+    }
+
+    /** 描边宽度：选中 1dp，未选 0.8dp。 */
+    fun borderDp(selected: Boolean): Float = if (selected) SelectedBorderDp else UnselectedBorderDp
+
+    /** 文字 alpha：只有禁用态才压暗，选中态靠主色而非透明度区分。 */
+    fun contentAlpha(enabled: Boolean): Float = if (enabled) 1f else DisabledContentAlpha
+
+    /** TalkBack 朗读的状态描述（选中态不写进按钮文字，避免读屏重复念"选中"）。 */
+    fun stateDescription(selected: Boolean): String = if (selected) "已选中" else "未选中"
+
+    /** 禁用胶囊不得响应点击。 */
+    fun handlesClick(enabled: Boolean): Boolean = enabled
+}
+
+/**
+ * 磨砂玻璃微胶囊（动作型）。
+ *
+ * @param enabled false 时：不响应点击、文字压暗到 0.38、读屏朗读"已禁用"。
+ */
+@Composable
+fun GlassMicroCapsule(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    GlassCapsuleBase(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        selectable = false,
+        selected = false,
+    )
+}
+
+/**
+ * 磨砂玻璃微胶囊（选择型）。
+ *
+ * 选中态只改视觉 + `selected` 语义，不改按钮文字——文字里塞"· 选中"会让读屏
+ * 把状态念两遍，而且换语言就废。
+ */
+@Composable
+fun GlassSelectableCapsule(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    GlassCapsuleBase(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        selectable = true,
+        selected = selected,
+    )
+}
+
+@Composable
+private fun GlassCapsuleBase(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    enabled: Boolean,
+    selectable: Boolean,
+    selected: Boolean,
+) {
+    val isSelected = selectable && selected
+    val well = GlassPalette.wellBackground()
+    val fill = when {
+        !enabled -> well.copy(alpha = well.alpha * GlassCapsulePolicy.DisabledFillScale)
+        isSelected -> GlassPalette.Primary.copy(alpha = GlassCapsulePolicy.fillAlpha(true, true))
+        else -> well
+    }
+    val stroke = if (isSelected) GlassPalette.Primary else GlassPalette.wellBorder()
+    val label = when {
+        !enabled -> GlassPalette.Ink.copy(alpha = GlassCapsulePolicy.DisabledContentAlpha)
+        isSelected -> GlassPalette.Primary
+        else -> GlassPalette.Ink
+    }
+    Box(
+        modifier = modifier
+            .heightIn(min = GlassCapsulePolicy.TouchTargetDp.dp)
+            .clip(GlassPalette.PillShape)
+            .clickable(
+                enabled = GlassCapsulePolicy.handlesClick(enabled),
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics {
+                role = Role.Button
+                if (!enabled) disabled()
+                if (selectable) {
+                    this.selected = isSelected
+                    stateDescription = GlassCapsulePolicy.stateDescription(isSelected)
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(GlassPalette.PillShape)
+                .background(fill)
+                .border(
+                    width = GlassCapsulePolicy.borderDp(isSelected).dp,
+                    color = stroke,
+                    shape = GlassPalette.PillShape,
+                )
+                .padding(
+                    horizontal = GlassCapsulePolicy.HorizontalPaddingDp.dp,
+                    vertical = GlassCapsulePolicy.VerticalPaddingDp.dp,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                fontSize = GlassCapsulePolicy.LabelSp.sp,
+                color = label,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * 音频面板的磨砂玻璃分区子卡：统一标题层级 + 统一组内距。
+ *
+ * 标题/副说明字号与间距全部取自 [AudioPanelTokens]，改一处即全应用同步，
+ * 且被 `UiTokenAndPresetTest` 钉住。
+ */
+@Composable
+internal fun AudioGlassCard(
+    key: AudioCardKey,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val card = AudioPanelTokens.card(key)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .glassMaterialCard()
+            .padding(AudioPanelTokens.CardPaddingDp.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = card.title,
+            fontSize = AudioPanelTokens.GroupTitleSp.sp,
+            color = GlassPalette.Ink,
+            fontWeight = FontWeight(700),
+        )
+        Text(
+            text = card.hint,
+            fontSize = AudioPanelTokens.GroupHintSp.sp,
+            color = GlassPalette.Ink2,
+            maxLines = 2,
+        )
+        Spacer(Modifier.height(AudioPanelTokens.InnerGapDp.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(AudioPanelTokens.InnerGapDp.dp)) {
+            content()
+        }
+    }
+}

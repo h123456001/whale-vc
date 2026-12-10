@@ -35,11 +35,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rvc.app.GlassPalette
@@ -50,42 +53,78 @@ import top.yukonga.miuix.kmp.basic.Text
 @Composable
 fun IslandConsole(onCommand: (IslandCommand) -> Unit = IslandStateBus::command) {
     val state by IslandStateBus.snapshot.collectAsState()
+    val haptics = LocalHapticFeedback.current
+    val light = GlassPalette.themeMode == "light"
     val shape = RoundedCornerShape(28.dp)
-    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(top = 6.dp).clip(shape).background(GlassPalette.Surface.copy(alpha=.94f))
-        .border(1.dp, GlassPalette.LineStrong, shape).padding(12.dp), verticalArrangement=Arrangement.spacedBy(9.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+    val surface = if (light) Color(0xEDF9FAFD) else Color(0xE912151C)
+    val rim = if (light) Color.Black.copy(alpha = .10f) else Color.White.copy(alpha = .20f)
+    val primaryInk = if (light) GlassPalette.Primary else GlassPalette.Primary.copy(alpha = .96f)
+    Column(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(top = 6.dp).clip(shape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        if (light) Color.White.copy(alpha = .98f) else Color(0xF21B1F29),
+                        surface,
+                        if (light) Color(0xEAF0F2F7) else Color(0xE90E1117),
+                    ),
+                ),
+            )
+            .border(1.dp, rim, shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val dot = when { state.bypass -> Color(0xFFFFA43A); state.engineRunning -> Color(0xFF58D68D); else -> GlassPalette.Ink3 }
             Box(Modifier.padding(end=7.dp).clip(RoundedCornerShape(99.dp)).background(dot).padding(4.dp))
             Text(
                 "${state.voiceName} · ${state.statusText}",
-                fontSize=12.sp,
-                color=GlassPalette.Ink,
-                modifier=Modifier.weight(1f),
-                maxLines=1,
-                overflow=TextOverflow.Ellipsis,
+                fontSize = 12.sp,
+                color = GlassPalette.Ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text("收起", fontSize=12.sp, color=GlassPalette.Primary, maxLines=1, softWrap=false,
-                modifier=Modifier.clickable { onCommand(IslandCommand.SetExpanded(false)) }.padding(5.dp))
+            Text("收起", fontSize = 12.sp, color = primaryInk, maxLines = 1, softWrap = false,
+                modifier = Modifier.clickable { onCommand(IslandCommand.SetExpanded(false)) }.padding(5.dp))
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            ActionPill(if(state.engineRunning) "停止变声" else "启动变声") { onCommand(IslandCommand.ToggleEngine) }
-            ActionPill(if(state.bypass) "恢复变声" else "原声保命") { onCommand(IslandCommand.ToggleBypass) }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ActionPill(if (state.engineRunning) "停止变声" else "启动变声") { onCommand(IslandCommand.ToggleEngine) }
+            ActionPill(if (state.bypass) "恢复变声" else "原声保命") { onCommand(IslandCommand.ToggleBypass) }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-            state.voiceRoles.forEach { (id, name) -> ActionPill(name) { onCommand(IslandCommand.SelectVoice(id)) } }
+        if (state.voiceRoles.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                state.voiceRoles.forEach { (id, name) ->
+                    val selected = id == state.voiceName || name == state.voiceName
+                    ActionPill(name, selected = selected) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCommand(IslandCommand.SelectVoice(id))
+                    }
+                }
+            }
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(4) { i ->
+                val effectShape = RoundedCornerShape(12.dp)
+                val effectFill = if (light) Color.White.copy(alpha = .66f) else Color.White.copy(alpha = .08f)
+                val effectRim = if (light) Color.Black.copy(alpha = .08f) else Color.White.copy(alpha = .14f)
                 Box(
-                    Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
-                        .background(GlassPalette.wellBackground())
+                    Modifier.weight(1f).clip(effectShape)
+                        .background(effectFill)
+                        .border(.8.dp, effectRim, effectShape)
                         .combinedClickable(
-                            onClick = { AudioMixBus.soundboard.play(i, SoundboardMode.OVERLAY) },
-                            onLongClick = { AudioMixBus.soundboard.play(i, SoundboardMode.DUCK) },
-                        ).padding(vertical=9.dp),
-                    contentAlignment=Alignment.Center,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                AudioMixBus.soundboard.play(i, SoundboardMode.OVERLAY)
+                            },
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                AudioMixBus.soundboard.play(i, SoundboardMode.DUCK)
+                            },
+                        ).padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text("音效 ${i+1}", fontSize=10.sp, color=GlassPalette.Ink)
+                    Text("音效 ${i+1}", fontSize = 10.sp, color = GlassPalette.Ink, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -184,7 +223,19 @@ fun IslandCollapsedCapsule(
     }
 }
 
-@Composable private fun ActionPill(label: String, onClick: () -> Unit) {
-    Text(label, fontSize=11.sp, color=GlassPalette.Ink, modifier=Modifier.clip(RoundedCornerShape(18.dp))
-        .background(GlassPalette.wellBackground()).clickable(onClick=onClick).padding(horizontal=10.dp, vertical=7.dp))
+@Composable private fun ActionPill(label: String, selected: Boolean = false, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    val light = GlassPalette.themeMode == "light"
+    val fill = if (selected) GlassPalette.Primary.copy(alpha = if (light) .15f else .24f)
+        else if (light) Color.White.copy(alpha = .62f) else Color.White.copy(alpha = .08f)
+    val rim = if (selected) GlassPalette.Primary else if (light) Color.Black.copy(alpha = .08f) else Color.White.copy(alpha = .13f)
+    Text(
+        label,
+        fontSize = 11.sp,
+        color = if (selected) GlassPalette.Primary else GlassPalette.Ink,
+        modifier = Modifier.clip(shape).background(fill).border(if (selected) 1.dp else .8.dp, rim, shape)
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 7.dp),
+        maxLines = 1,
+        softWrap = false,
+    )
 }

@@ -151,6 +151,7 @@ internal fun OnboardingScreen(
         PermissionRow("应用权限与后台自启动", "可在系统应用信息中补充自启动、后台弹出等厂商选项", true, "打开", optional = true) {
             openSystemIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
         }
+        RomKeepAliveCard(context, compact = true)
         GlassActionButton("一键逐项授权${if (missing > 0) "（还差 $missing 项）" else "（已完成）"}", primary=true, onClick = {
                 automaticAuthorization = true
                 nextPermission()

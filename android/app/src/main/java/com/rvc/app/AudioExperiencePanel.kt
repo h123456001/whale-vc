@@ -6,16 +6,14 @@ package com.rvc.app
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,17 +22,18 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
 import com.rvc.app.soundboard.SoundboardLibrary
 import com.rvc.app.soundboard.SoundboardMode
 import com.rvc.app.vinyl.LocalTrackStreamer
@@ -43,9 +42,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 
-/** Audio controls; UI polls vinyl consumption at 10Hz, playback thread publishes no StateFlow. */
+/**
+ * Audio controls; UI polls vinyl consumption at 10Hz, playback thread publishes no StateFlow.
+ *
+ * v0.9.0 旗舰 UI：原来 17 个原生 TextButton（大灰/大白、无选中态、无禁用态、
+ * 无读屏状态）全部换成 [GlassMicroCapsule] / [GlassSelectableCapsule]，
+ * 并把散落的标题拆成 6 张独立磨砂玻璃子卡（[AudioGlassCard]）。
+ * 业务逻辑、回调、协程、状态机**一行未改**，只换外观与分组。
+ */
 @Composable
 fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAutoCalibrator.Plan)->Unit={},canCalibrate:Boolean=true,vm:RvcViewModel?=null) {
     val context=LocalContext.current
@@ -101,122 +106,167 @@ fun AudioExperiencePanel(modifier:Modifier=Modifier,onApplyCalibration:(VoiceAut
         }
     }
     LaunchedEffect(vinyl){while(true){consumed=vinyl.consumedSamples;delay(100)}}
-    Column(modifier.fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-        Text("音效板 / 语音包",fontSize=14.sp,color=GlassPalette.Ink)
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(3.dp)){for(i in 0..3)TextButton(text=if(i==selectedSlot)"槽位 ${i+1} · 选中" else "槽位 ${i+1}",onClick={selectedSlot=i;effectPicker.launch(arrayOf("audio/*"))})}
-        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            TextButton(text="叠加试播",onClick={library.play(selectedSlot,SoundboardMode.OVERLAY)})
-            TextButton(text="压麦试播",onClick={library.play(selectedSlot,SoundboardMode.DUCK)})
-            TextButton(text="停止全部",onClick=library::stopAll)
-        }
-        Text("RNNoise 残差环境音",fontSize=14.sp,color=GlassPalette.Ink)
-        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            Text("默认关闭 · 推荐 8%–15%",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
-            GlassSwitch(on=ambientPct>0f,onChange={enabled->ambientPct=if(enabled) .12f else 0f;AudioMixBus.ambient.percent=ambientPct})
-        }
-        Slider(value=ambientPct,onValueChange={ambientPct=it;AudioMixBus.ambient.percent=it},valueRange=0f..0.25f,modifier=Modifier.fillMaxWidth())
-        Text("Silero VAD 智能人声门限（可选）",fontSize=14.sp,color=GlassPalette.Ink)
-        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            Text(if(vadModel!=null)"SHA-256 验证模型已就绪" else "无模型时回退实例级能量门",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
-            GlassSwitch(on=vadEnabled,onChange={enabled->
-                vadEnabled=enabled; AudioMixBus.vad.enabled=enabled
-                if(enabled && vadModel!=null) scope.launch(Dispatchers.IO){ runCatching{ AudioMixBus.loadVadModel(vadModel) } }
-            })
-        }
-        Text("GTCRN AI 降噪（实验功能）",fontSize=14.sp,color=GlassPalette.Ink)
-        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            Text(if(gtcrnFile!=null) "GTCRN 模型已验签就绪 · 523 KB" else "按需下载模型 · APK 不包含权重",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
-            GlassSwitch(on=gtcrnEnabled,onChange={enabled->
-                if(!enabled){gtcrnEnabled=false;AudioMixBus.gtcrnEnabled=false}
-                else {
-                    val model=gtcrnFile
-                    if(model==null){calibrationStatus="请先下载并校验 GTCRN 模型"}
-                    else scope.launch(Dispatchers.IO){
-                        runCatching{AudioMixBus.enableGtcrn(model)}.onSuccess{kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnEnabled=true}}
-                            .onFailure{kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnEnabled=false;calibrationStatus="GTCRN 启用失败：${it.message?:"推理初始化错误"}"}}
-                    }
-                }
-            })
-        }
-        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            Text(if(gtcrnBusy) "GTCRN 下载 $gtcrnProgress%" else "可选权重 · SHA-256 强校验",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
-            TextButton(text=if(gtcrnFile!=null)"模型就绪" else "下载 GTCRN (523 KB)",onClick={
-                if(!gtcrnBusy && gtcrnFile==null){gtcrnBusy=true;scope.launch(Dispatchers.IO){
-                    val file=com.rvc.app.nativeengine.GtcrnAssets.download(context.filesDir){done,total->
-                        if(total!=null&&total>0)scope.launch(Dispatchers.Main){gtcrnProgress=(done*100/total).toInt().coerceIn(0,100)}
-                    }
-                    kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnFile=file;gtcrnBusy=false;gtcrnProgress=if(file!=null)100 else 0;if(file==null)calibrationStatus="GTCRN 下载/验签失败"}
-                }}
-            })
-        }
-        Text("GTCRN 使用 16kHz 模型；高频直通并保留抗混叠滤波。推理失败自动回到原始音频。",fontSize=10.sp,color=GlassPalette.Ink2)
-        Text("一键声纹自标定 · 目标音域 ${targetCenterHz}Hz",fontSize=14.sp,color=GlassPalette.Ink)
-        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            Text(roleProfile?.let { "角色档案 ${"%.0f".format(it.refF0Hz)}Hz · ${it.sourceLabel}" } ?: "无参考角色档案",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f),maxLines=1)
-            TextButton(text=if(currentRoleDir!=null)"提取参考视频/音频（5–10s）" else "先选择角色",onClick={if(currentRoleDir!=null)referencePicker.launch(arrayOf("audio/*","video/*"))})
-        }
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            listOf("萝莉" to 245,"女声" to 210,"少年" to 160,"磁性男" to 115).forEach { (label,hz)->
-                TextButton(text=if(targetCenterHz==hz)"$label ${hz}Hz · 选中" else "$label ${hz}Hz",onClick={targetCenterHz=hz})
+    Column(
+        // 只留纵向呼吸感：横向 0 让子卡与机架页其它卡片左右边缘严格对齐。
+        modifier.fillMaxWidth().padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(AudioPanelTokens.GroupGapDp.dp),
+    ) {
+        // ===== 子卡 1：音效板 / 语音包 =====
+        AudioGlassCard(AudioCardKey.SOUNDBOARD) {
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                for(i in 0..3) GlassSelectableCapsule(
+                    text = "槽位 ${i+1}",
+                    selected = i==selectedSlot,
+                    onClick = { selectedSlot=i; effectPicker.launch(arrayOf("audio/*")) },
+                )
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                GlassMicroCapsule(text="叠加试播",onClick={library.play(selectedSlot,SoundboardMode.OVERLAY)})
+                GlassMicroCapsule(text="压麦试播",onClick={library.play(selectedSlot,SoundboardMode.DUCK)})
+                GlassMicroCapsule(text="停止全部",onClick=library::stopAll)
             }
         }
-        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-            Text(calibrationStatus,fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
-            TextButton(text=if(canCalibrate)"录 3 秒" else "引擎运行中",onClick={
-                val selectedTargetCenterHz=targetCenterHz.toFloat()
-                if(canCalibrate) scope.launch(Dispatchers.IO) {
-            val result=runCatching {
-                        val captured=VoiceCalibrationCapture.record3Seconds(context)
-                        val estimate=VoiceCalibrationF0.estimate(context.filesDir,captured,f0Backend)
-                        estimate to VoiceAutoCalibrator.calibrate(estimate.frames,selectedTargetCenterHz)
-                    }
-                    kotlinx.coroutines.withContext(Dispatchers.Main) {
-                        result.onSuccess { (estimate,calibration)->calibrationPlans=calibration.plans;calibrationStatus="${estimate.backend} · f0 %.0f Hz · 应用后写入音色参数".format(calibration.medianF0) }
-                            .onFailure { calibrationStatus="校准失败：${it.message?:it.javaClass.simpleName}" }
-                    }
-                }
-            })
-        }
-        if(calibrationPlans.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            calibrationPlans.forEach { plan -> TextButton(text="${plan.title} · ${"%+d".format(plan.pitchShift)} st",onClick={onApplyCalibration(plan)}) }
-        }
-        Text("黑胶 / 本地伴奏",fontSize=14.sp,color=GlassPalette.Ink)
-        Text("已播放 ${consumed/48_000}s / ${if(vinyl.durationMs>0)vinyl.durationMs/1000 else "--"}s · 1MiB SPSC 缓存 · 选中 ${if(loopTrack)"单曲循环" else "不循环"}",fontSize=11.sp,color=GlassPalette.Ink2)
-        Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-            Text("伴奏音量",fontSize=11.sp,color=GlassPalette.Ink2)
-            Slider(value=trackVolume,onValueChange={trackVolume=it;vinyl.changeVolume(it)},valueRange=0f..1f,modifier=Modifier.weight(1f))
-            GlassSwitch(on=loopTrack,onChange={loopTrack=it;vinyl.setLooping(it)})
-            Text("循环",fontSize=10.sp,color=GlassPalette.Ink2)
-        }
-        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            TextButton(text="选择本地伴奏",onClick={trackPicker.launch(arrayOf("audio/*"))})
-            TextButton(text="播放",onClick=vinyl::play)
-            TextButton(text="暂停",onClick=vinyl::pause)
-        }
-        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(72.dp).graphicsLayer { rotationZ=vinylRotation }, contentAlignment=androidx.compose.ui.Alignment.Center) {
-                androidx.compose.foundation.Canvas(Modifier.size(72.dp)) {
-                    drawCircle(androidx.compose.ui.graphics.Color(0xFF10131A),radius=size.minDimension*.49f)
-                    for(r in floatArrayOf(.28f,.34f,.40f,.46f)) drawCircle(androidx.compose.ui.graphics.Color.White.copy(alpha=.14f),radius=size.minDimension*r,style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.dp.toPx()))
-                    drawCircle(GlassPalette.Primary,radius=size.minDimension*.14f)
-                    drawCircle(androidx.compose.ui.graphics.Color.White,radius=size.minDimension*.025f)
-                }
-                albumArt?.let { androidx.compose.foundation.Image(bitmap=it,contentDescription="专辑封面",contentScale=androidx.compose.ui.layout.ContentScale.Crop,modifier=Modifier.size(22.dp).clip(androidx.compose.foundation.shape.CircleShape)) }
+
+        // ===== 子卡 2：降噪与环境音（RNNoise 残差 + Silero VAD）=====
+        AudioGlassCard(AudioCardKey.DENOISE) {
+            Text("RNNoise 残差环境音",fontSize=12.sp,color=GlassPalette.Ink)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("默认关闭 · 推荐 8%–15%",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
+                GlassSwitch(on=ambientPct>0f,onChange={enabled->ambientPct=if(enabled) .12f else 0f;AudioMixBus.ambient.percent=ambientPct})
             }
-            Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                Text(localTrackTitle,fontSize=12.sp,color=GlassPalette.Ink,maxLines=1)
-                Text(externalTrack?.let { "${it.title} · ${it.artist}" } ?: "本地流式伴奏 · ${consumed/48_000}s",fontSize=10.sp,color=GlassPalette.Ink2,maxLines=1)
+            Slider(value=ambientPct,onValueChange={ambientPct=it;AudioMixBus.ambient.percent=it},valueRange=0f..0.25f,modifier=Modifier.fillMaxWidth())
+            Text("Silero VAD 智能人声门限（可选）",fontSize=12.sp,color=GlassPalette.Ink)
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text(if(vadModel!=null)"SHA-256 验证模型已就绪" else "无模型时回退实例级能量门",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
+                GlassSwitch(on=vadEnabled,onChange={enabled->
+                    vadEnabled=enabled; AudioMixBus.vad.enabled=enabled
+                    if(enabled && vadModel!=null) scope.launch(Dispatchers.IO){ runCatching{ AudioMixBus.loadVadModel(vadModel) } }
+                })
             }
         }
-        Text("系统播放器联动",fontSize=14.sp,color=GlassPalette.Ink)
-        Text(externalTrack?.let { "${it.title} · ${it.artist}" } ?: "未授权或暂无活跃 MediaSession · 本地伴奏仍可用",fontSize=11.sp,color=GlassPalette.Ink2)
-        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-            TextButton(text="授权系统媒体访问",onClick={context.startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))})
-            TextButton(text="读取当前播放器",onClick={scope.launch(Dispatchers.IO){val state=mediaBridge.currentTrack();kotlinx.coroutines.withContext(Dispatchers.Main){externalTrack=state}}})
-            TextButton(text="上一曲",onClick=mediaBridge::previous)
-            TextButton(text="播放 / 暂停",onClick=mediaBridge::playPause)
-            TextButton(text="下一曲",onClick=mediaBridge::next)
+
+        // ===== 子卡 3：GTCRN AI 降噪 =====
+        AudioGlassCard(AudioCardKey.GTCRN) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text(if(gtcrnFile!=null) "GTCRN 模型已验签就绪 · 523 KB" else "按需下载模型 · APK 不包含权重",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
+                GlassSwitch(on=gtcrnEnabled,onChange={enabled->
+                    if(!enabled){gtcrnEnabled=false;AudioMixBus.gtcrnEnabled=false}
+                    else {
+                        val model=gtcrnFile
+                        if(model==null){calibrationStatus="请先下载并校验 GTCRN 模型"}
+                        else scope.launch(Dispatchers.IO){
+                            runCatching{AudioMixBus.enableGtcrn(model)}.onSuccess{kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnEnabled=true}}
+                                .onFailure{kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnEnabled=false;calibrationStatus="GTCRN 启用失败：${it.message?:"推理初始化错误"}"}}
+                        }
+                    }
+                })
+            }
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text(if(gtcrnBusy) "GTCRN 下载 $gtcrnProgress%" else "可选权重 · SHA-256 强校验",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
+                GlassMicroCapsule(
+                    text = if(gtcrnFile!=null)"模型就绪" else if(gtcrnBusy)"下载中 $gtcrnProgress%" else "下载 GTCRN (523 KB)",
+                    enabled = !gtcrnBusy && gtcrnFile==null,
+                    onClick = {
+                        if(!gtcrnBusy && gtcrnFile==null){gtcrnBusy=true;scope.launch(Dispatchers.IO){
+                            val file=com.rvc.app.nativeengine.GtcrnAssets.download(context.filesDir){done,total->
+                                if(total!=null&&total>0)scope.launch(Dispatchers.Main){gtcrnProgress=(done*100/total).toInt().coerceIn(0,100)}
+                            }
+                            kotlinx.coroutines.withContext(Dispatchers.Main){gtcrnFile=file;gtcrnBusy=false;gtcrnProgress=if(file!=null)100 else 0;if(file==null)calibrationStatus="GTCRN 下载/验签失败"}
+                        }}
+                    },
+                )
+            }
+            Text("GTCRN 使用 16kHz 模型；高频直通并保留抗混叠滤波。推理失败自动回到原始音频。",fontSize=10.sp,color=GlassPalette.Ink2)
         }
-        Text("系统播放器联动需用户在系统设置中授权通知访问；未授权时静默降级纯本地模式，不读取通知内容。",fontSize=10.sp,color=GlassPalette.Ink2)
+
+        // ===== 子卡 4：一键声纹自标定 =====
+        AudioGlassCard(AudioCardKey.CALIBRATION) {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text(roleProfile?.let { "角色档案 ${"%.0f".format(it.refF0Hz)}Hz · ${it.sourceLabel}" } ?: "无参考角色档案",fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f),maxLines=1)
+                GlassMicroCapsule(
+                    text = if(currentRoleDir!=null)"提取参考视频/音频（5–10s）" else "先选择角色",
+                    enabled = currentRoleDir!=null,
+                    onClick = { if(currentRoleDir!=null) referencePicker.launch(arrayOf("audio/*","video/*")) },
+                )
+            }
+            Text("目标音域 ${targetCenterHz} Hz",fontSize=11.sp,color=GlassPalette.Ink2)
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                listOf("萝莉" to 245,"女声" to 210,"少年" to 160,"磁性男" to 115).forEach { (label,hz)->
+                    GlassSelectableCapsule(
+                        text = "$label ${hz}Hz",
+                        selected = targetCenterHz==hz,
+                        onClick = { targetCenterHz=hz },
+                    )
+                }
+            }
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text(calibrationStatus,fontSize=11.sp,color=GlassPalette.Ink2,modifier=Modifier.weight(1f))
+                GlassMicroCapsule(
+                    text = if(canCalibrate)"录 3 秒" else "引擎运行中",
+                    enabled = canCalibrate,
+                    onClick = {
+                        val selectedTargetCenterHz=targetCenterHz.toFloat()
+                        if(canCalibrate) scope.launch(Dispatchers.IO) {
+                            val result=runCatching {
+                                val captured=VoiceCalibrationCapture.record3Seconds(context)
+                                val estimate=VoiceCalibrationF0.estimate(context.filesDir,captured,f0Backend)
+                                estimate to VoiceAutoCalibrator.calibrate(estimate.frames,selectedTargetCenterHz)
+                            }
+                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                result.onSuccess { (estimate,calibration)->calibrationPlans=calibration.plans;calibrationStatus="${estimate.backend} · f0 %.0f Hz · 应用后写入音色参数".format(calibration.medianF0) }
+                                    .onFailure { calibrationStatus="校准失败：${it.message?:it.javaClass.simpleName}" }
+                            }
+                        }
+                    },
+                )
+            }
+            if(calibrationPlans.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                calibrationPlans.forEach { plan -> GlassMicroCapsule(text="${plan.title} · ${"%+d".format(plan.pitchShift)} st",onClick={onApplyCalibration(plan)}) }
+            }
+        }
+
+        // ===== 子卡 5：黑胶 / 本地伴奏 =====
+        AudioGlassCard(AudioCardKey.VINYL) {
+            Text("已播放 ${consumed/48_000}s / ${if(vinyl.durationMs>0)vinyl.durationMs/1000 else "--"}s · 1MiB SPSC 缓存 · 选中 ${if(loopTrack)"单曲循环" else "不循环"}",fontSize=11.sp,color=GlassPalette.Ink2)
+            Row(horizontalArrangement=Arrangement.spacedBy(4.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("伴奏音量",fontSize=11.sp,color=GlassPalette.Ink2)
+                Slider(value=trackVolume,onValueChange={trackVolume=it;vinyl.changeVolume(it)},valueRange=0f..1f,modifier=Modifier.weight(1f))
+                GlassSwitch(on=loopTrack,onChange={loopTrack=it;vinyl.setLooping(it)})
+                Text("循环",fontSize=10.sp,color=GlassPalette.Ink2)
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                GlassMicroCapsule(text="选择本地伴奏",onClick={trackPicker.launch(arrayOf("audio/*"))})
+                GlassMicroCapsule(text="播放",onClick=vinyl::play)
+                GlassMicroCapsule(text="暂停",onClick=vinyl::pause)
+            }
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.size(72.dp).graphicsLayer { rotationZ=vinylRotation }, contentAlignment=Alignment.Center) {
+                    androidx.compose.foundation.Canvas(Modifier.size(72.dp)) {
+                        drawCircle(androidx.compose.ui.graphics.Color(0xFF10131A),radius=size.minDimension*.49f)
+                        for(r in floatArrayOf(.28f,.34f,.40f,.46f)) drawCircle(androidx.compose.ui.graphics.Color.White.copy(alpha=.14f),radius=size.minDimension*r,style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.dp.toPx()))
+                        drawCircle(GlassPalette.Primary,radius=size.minDimension*.14f)
+                        drawCircle(androidx.compose.ui.graphics.Color.White,radius=size.minDimension*.025f)
+                    }
+                    albumArt?.let { androidx.compose.foundation.Image(bitmap=it,contentDescription="专辑封面",contentScale=androidx.compose.ui.layout.ContentScale.Crop,modifier=Modifier.size(22.dp).clip(androidx.compose.foundation.shape.CircleShape)) }
+                }
+                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+                    Text(localTrackTitle,fontSize=12.sp,color=GlassPalette.Ink,maxLines=1)
+                    Text(externalTrack?.let { "${it.title} · ${it.artist}" } ?: "本地流式伴奏 · ${consumed/48_000}s",fontSize=10.sp,color=GlassPalette.Ink2,maxLines=1)
+                }
+            }
+        }
+
+        // ===== 子卡 6：系统播放器联动 =====
+        AudioGlassCard(AudioCardKey.SYSTEM_PLAYER) {
+            Text(externalTrack?.let { "${it.title} · ${it.artist}" } ?: "未授权或暂无活跃 MediaSession · 本地伴奏仍可用",fontSize=11.sp,color=GlassPalette.Ink2)
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                GlassMicroCapsule(text="授权系统媒体访问",onClick={context.startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))})
+                GlassMicroCapsule(text="读取当前播放器",onClick={scope.launch(Dispatchers.IO){val state=mediaBridge.currentTrack();kotlinx.coroutines.withContext(Dispatchers.Main){externalTrack=state}}})
+                GlassMicroCapsule(text="上一曲",onClick=mediaBridge::previous)
+                GlassMicroCapsule(text="播放 / 暂停",onClick=mediaBridge::playPause)
+                GlassMicroCapsule(text="下一曲",onClick=mediaBridge::next)
+            }
+            Text("系统播放器联动需用户在系统设置中授权通知访问；未授权时静默降级纯本地模式，不读取通知内容。",fontSize=10.sp,color=GlassPalette.Ink2)
+        }
     }
 }

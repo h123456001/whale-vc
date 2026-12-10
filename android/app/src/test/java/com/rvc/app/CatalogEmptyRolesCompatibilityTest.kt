@@ -11,9 +11,12 @@ class CatalogEmptyRolesCompatibilityTest {
 
     @Test fun normalRolesWithoutIssuesNeverEmitEmptyRolesWarning() { assertFalse(Catalog.shouldAllowEmptyRolesOnly(emptyList(), root())) }
     @Test fun onlySchemaOneEmptyRolesWithSharedIsAllowed() { assertTrue(Catalog.shouldAllowEmptyRolesOnly(listOf(emptyRoles), root())) }
+    @Test fun schemaTwoEmptyRolesWithSharedCanExposeSharedAssets() {
+        assertTrue(Catalog.shouldAllowEmptyRolesOnly(listOf(emptyRoles), root(schema = 2)))
+    }
     @Test fun emptyRolesWithoutSharedOrWrongSchemaIsNotAllowed() {
         assertFalse(Catalog.shouldAllowEmptyRolesOnly(listOf(emptyRoles), root(shared = false)))
-        assertFalse(Catalog.shouldAllowEmptyRolesOnly(listOf(emptyRoles), root(schema = 2)))
+        assertFalse(Catalog.shouldAllowEmptyRolesOnly(listOf(emptyRoles), root(schema = 99)))
     }
     @Test fun pageLfsOrMalformedCatalogErrorsAreNeverAllowed() {
         val page = Catalog.CheckIssue(Catalog.CheckIssue.Level.ERROR, "清单不是 JSON（收到了网页）")

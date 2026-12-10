@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -29,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -69,6 +72,7 @@ fun WhaleSlidingBottomBar(
                 highlight = { Highlight.Default.copy(alpha = .65f) },
                 onDrawSurface = { drawRect(GlassPalette.Surface.copy(alpha = .42f)) },
             )
+            .then(if (GlassPalette.themeMode == "light") Modifier.border(1.dp, Color.Black.copy(alpha = .08f), RoundedCornerShape(32.dp)) else Modifier)
             .pointerInput(count, onSelected) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -122,9 +126,11 @@ fun WhaleSlidingBottomBar(
                 .padding(vertical = 5.dp)
                 .fillMaxSize()
                 .graphicsLayer { this.scaleX = scaleX; this.scaleY = scaleY }
-                .then(if (GlassPalette.themeMode == "light") Modifier.shadow(1.dp, RoundedCornerShape(28.dp), ambientColor = Color.Black.copy(alpha = .10f), spotColor = Color.Black.copy(alpha = .14f)) else Modifier)
+                .then(if (GlassPalette.themeMode == "light") Modifier.shadow(2.dp, RoundedCornerShape(28.dp), ambientColor = Color.Black.copy(alpha = .12f), spotColor = Color.Black.copy(alpha = .20f)) else Modifier)
                 .clip(RoundedCornerShape(28.dp))
-                .then(if (GlassPalette.themeMode == "light") Modifier.border(1.dp, Color.White.copy(alpha = .72f), RoundedCornerShape(28.dp)) else Modifier)
+                .then(if (GlassPalette.themeMode == "light") Modifier
+                    .border(1.dp, Color.Black.copy(alpha = .07f), RoundedCornerShape(28.dp))
+                    .border(.7.dp, Color.White.copy(alpha = .82f), RoundedCornerShape(28.dp)) else Modifier)
                 .drawBackdrop(
                     backdrop = backdrop,
                     shape = { RoundedCornerShape(32.dp) },
@@ -140,6 +146,21 @@ fun WhaleSlidingBottomBar(
                     content(index, index == visualSelected)
                 }
             }
+        }
+        if (GlassPalette.themeMode == "light") {
+            Box(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 26.dp).height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            .18f to Color.White.copy(alpha = .28f),
+                            .5f to Color.White.copy(alpha = .92f),
+                            .82f to Color.White.copy(alpha = .28f),
+                            1f to Color.Transparent,
+                        ),
+                        RoundedCornerShape(2.dp),
+                    ),
+            )
         }
     }
 }
