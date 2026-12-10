@@ -61,6 +61,10 @@ class CatalogV2Test {
         val entry = Catalog.parse(role(fields = JSONObject().put("license", "unknown")))!!.roles.single()
         assertFalse(entry.canOneTapDownload)
     }
+    @Test fun nullLicenseParsesAsNullNotLiteralString() {
+        val parsed = Catalog.parse(role(fields = JSONObject().put("license", JSONObject.NULL)))!!
+        assertNull(parsed.roles.single().license)
+    }
     @Test fun v2BlankLicenseCannotOneTapDownload() {
         val entry = Catalog.parse(role(fields = JSONObject().put("license", " ")))!!.roles.single()
         assertFalse(entry.canOneTapDownload)

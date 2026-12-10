@@ -174,6 +174,8 @@ object SharedDownloader {
     internal fun clearStaleRangeState(savedBinding: String?, currentBinding: String, part: File, meta: File, segments: List<File>): Boolean {
         if (!shouldDiscardRangeState(savedBinding, currentBinding)) return false
         part.delete(); meta.delete(); segments.forEach { it.delete() }
+        val destName = part.name.removeSuffix(".part")
+        if (destName != part.name) cleanupRangeSegments(File(part.parentFile, destName))
         return true
     }
 

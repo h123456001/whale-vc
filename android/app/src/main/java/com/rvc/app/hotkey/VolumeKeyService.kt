@@ -34,7 +34,8 @@ class VolumeKeyService:AccessibilityService() {
         super.onDestroy()
     }
     override fun onKeyEvent(event:KeyEvent):Boolean {
-        if (!RootAccessibilityArbiter.accessibilityMayHandle()) return false
+        if (!VolumeKeyTransportController.accessibilityMayHandle()) return false
+        if (event.repeatCount > 0) return true
         val key=when(event.keyCode){ KeyEvent.KEYCODE_VOLUME_DOWN->VolumeKeyStateMachine.Key.VOLUME_DOWN; KeyEvent.KEYCODE_VOLUME_UP->VolumeKeyStateMachine.Key.VOLUME_UP; else->return false }
         val action=if(event.action==KeyEvent.ACTION_DOWN) VolumeKeyStateMachine.Action.DOWN else VolumeKeyStateMachine.Action.UP
         val wasDown=machine.isDown()

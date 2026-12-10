@@ -17,7 +17,14 @@ class RootInputService : Service() {
         super.onCreate()
         transport = RootInputTransport(
             onCommand = { command ->
-                IslandStateBus.command(
+                if (VolumeKeyTransportController.arbiter.accepts(
+                        VolumeKeyTransportArbiter.Channel.ROOT,
+                        VolumeKeyTransportArbiter.KeyEvent(
+                            if (command == VolumeKeyStateMachine.Command.ToggleExpand) VolumeKeyTransportArbiter.KEY_VOLUME_DOWN else VolumeKeyTransportArbiter.KEY_VOLUME_UP,
+                            VolumeKeyUserService.VALUE_PRESS,
+                        ),
+                    )
+                ) IslandStateBus.command(
                     when (command) {
                         VolumeKeyStateMachine.Command.ToggleExpand -> IslandCommand.TriggerToggle(com.rvc.app.island.IslandTriggerSource.VOLUME_KEY)
                         VolumeKeyStateMachine.Command.ToggleBypass -> IslandCommand.ToggleBypass
@@ -27,7 +34,11 @@ class RootInputService : Service() {
             onState = { active, status ->
                 RootInputStatus.publish(status)
                 IslandStateBus.update { it.copy(statusText = status) }
-                if (!active) setEnabledPreference(false)
+                VolumeKeyTransportController.onRootState(this@RootInputService, active, status)
+                if (!active) {
+                    setEnabledPreference(false)
+                    if (VolumeKeyTransportController.arbiter.state() != VolumeKeyTransportArbiter.State.PROBING_ROOT) stopSelf()
+                }
             },
         )
     }

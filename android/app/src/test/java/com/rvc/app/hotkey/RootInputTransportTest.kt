@@ -143,6 +143,30 @@ B: KEY_VOLUMEUP KEY_VOLUMEDOWN
         assertTrue(RootInputDeviceDiscovery.prioritize(listOf(c),0).isEmpty())
     }
 
+    @Test fun temporaryProbeProcessIsForciblyDestroyedAndWaited() {
+        class ProbeProcess : Process() {
+            var destroyed = false
+            var waited = false
+            private var alive = true
+            override fun getOutputStream() = java.io.ByteArrayOutputStream()
+            override fun getInputStream() = ByteArrayInputStream(byteArrayOf())
+            override fun getErrorStream() = ByteArrayInputStream(byteArrayOf())
+            override fun waitFor(): Int { waited = true; alive = false; return 137 }
+            override fun waitFor(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean {
+                waited = true; alive = false; return timeout >= 0L
+            }
+            override fun exitValue(): Int = if (alive) throw IllegalThreadStateException() else 137
+            override fun destroy() { alive = false }
+            override fun destroyForcibly(): Process { destroyed = true; alive = false; return this }
+            override fun isAlive(): Boolean = alive
+        }
+        val process = ProbeProcess()
+        RootProcessCleanup.destroyAndWait(process, 150)
+        assertTrue(process.destroyed)
+        assertTrue(process.waited)
+        assertFalse(process.isAlive)
+    }
+
     @Test fun doubleTapCommandMustNotBeMistakenForLongPressStart() {
         val m=VolumeKeyStateMachine()
         m.onEvent(VolumeKeyStateMachine.Key.VOLUME_DOWN,VolumeKeyStateMachine.Action.DOWN,0)
