@@ -34,7 +34,12 @@ The WhaleVC liquid-glass navigation and floating-island UI are independently imp
 - **Silero VAD 6.3** — https://github.com/snakers4/silero-vad, MIT License. The optional `silero_vad_16k_op15.onnx` is user-requested download/import only; SHA-256 is verified before installation. It is not bundled in the APK. No attribution to upstream is implied for WhaleVC's independent adapter code.
 - **Android MediaSession / MediaCodec / MediaExtractor** — Android platform APIs, Apache-2.0/AOSP; used for optional system-player controls and local audio decoding. No third-party music login or account API is used.
 - **GTCRN denoiser** — https://github.com/Xiaobin-Rong/gtcrn, MIT License. The optional `gtcrn_simple.onnx` model is fetched from the sherpa-onnx release project (https://github.com/k2-fsa/sherpa-onnx) only on request or imported by the user; SHA-256 is verified before use and the model is not bundled in the APK.
-- **Echidna DSP preset asset** — https://github.com/supermarsx/echidna. `libech_dsp.so` is subject to a non-commercial restriction; WhaleVC discloses this dependency and plans complete replacement in v0.8.x. Do not redistribute it for commercial use unless separately authorized.
+- **WhaleRack** — 独立自研实时 DSP（C++17，GPL-3.0），包括 RBJ EQ/滤波、噪声门、压缩和软限幅；WhaleVC 项目自有实现，不含第三方 Echidna 代码。
+- **Airwindows Galactic** — https://github.com/airwindows/airwindows, MIT License；仅作混响拓扑参考，未移植或复制上游代码。
+- **Echidna DSP** — https://github.com/supermarsx/echidna；原 `libech_dsp.so` 与 Echidna C++ 头文件及 JNI 已彻底从仓库移除，原因是其非商用限制与本项目 GPL-3.0 不兼容；新版 `libwhale_dsp.so` 为 WhaleVC 原生独立实现。
+- **Oboe** — https://github.com/google/oboe, Apache-2.0；可选、默认关闭的 Android 低延迟音频 API 适配器；失败时回退平台音频路径。
+- **DPDFNet** — https://github.com/ceva-ip/DPDFNet, Apache-2.0；dpdfnet2_48khz_hr.onnx 由用户请求时从 sherpa-onnx 发布页下载并执行 SHA-256 校验，不随 APK 分发。
+
 
 
 以下组件**不包含在本仓库/APK/catalog 中**,仅供用户本地自行处理时知悉:

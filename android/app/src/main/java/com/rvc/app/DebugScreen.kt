@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -42,6 +43,18 @@ fun DebugScreen(
     vm: RvcViewModel = viewModel(),
 ) {
     var showGallery by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    val settingsContext = androidx.compose.ui.platform.LocalContext.current
+    val dpdfBusy by vm.dpdfBusy.collectAsStateWithLifecycle()
+    val dpdfEnabled by vm.dpdfEnabled.collectAsStateWithLifecycle()
+    val dpdfStatus by vm.dpdfStatus.collectAsStateWithLifecycle()
+    var oboeOutputEnabled by androidx.compose.runtime.remember(settingsContext) {
+        androidx.compose.runtime.mutableStateOf(
+            settingsContext.getSharedPreferences("rvc_prefs", 0).getBoolean(
+                OboeOutputPolicy.PREFERENCE_KEY,
+                OboeOutputPolicy.DEFAULT_ENABLED,
+            ),
+        )
+    }
     if (showGallery) {
         GlassUiGallery(onClose = { showGallery = false })
         return
@@ -52,6 +65,7 @@ fun DebugScreen(
     LaunchedEffect(Unit) {
         vm.refreshLatency()
         vm.debugLog("调试页已打开")
+        vm.refreshDpdfStatus()
     }
 
     Scaffold(
@@ -112,6 +126,50 @@ fun DebugScreen(
                         onClick = { vm.setInjectComfort(!comfort) },
                     )
                 }
+            }
+            if (BuildConfig.DEBUG) {
+            item(key = "oboe-output-experiment") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Oboe 低延迟输出（实验；下一次试听生效；AEC 不可用或异常时回退）",
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        text = if (oboeOutputEnabled) "开（点击关闭）" else "关（点击开启）",
+                        onClick = {
+                            oboeOutputEnabled = !oboeOutputEnabled
+                            settingsContext.getSharedPreferences("rvc_prefs", 0).edit()
+                                .putBoolean(OboeOutputPolicy.PREFERENCE_KEY, oboeOutputEnabled)
+                                .apply()
+                        },
+                    )
+                }
+            }
+
+            item(key = "dpdf-experiment") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text("DPDFNet 48 kHz（实验；模型不随 APK 分发）", fontSize = 12.sp)
+                    Text(dpdfStatus, fontSize = 12.sp)
+                    TextButton(
+                        text = when {
+                            dpdfBusy -> "处理中…"
+                            dpdfEnabled -> "关闭 DPDFNet"
+                            else -> "下载 / 验签并启用 DPDFNet"
+                        },
+                        onClick = {
+                            if (!dpdfBusy) {
+                                if (dpdfEnabled) vm.disableDpdfExperiment()
+                                else vm.prepareAndEnableDpdf()
+                            }
+                        },
+                    )
+                }
+            }
             }
 
             item(key = "onepass-run") {

@@ -25,10 +25,18 @@ object AudioMixBus {
     }
     @Volatile var lagP50Ms: Long = 0L
     @Volatile var gtcrnEnabled: Boolean = false
+    // DPDFNet shares the capture's existing exclusive denoiser slot so the untouched
+    // capture loop skips RNNoise whenever either stateful model succeeds.
+    @Volatile private var dpdfActive: Boolean = false
     @Volatile private var gtcrnDenoiser: com.rvc.app.nativeengine.GtcrnDenoiser? = null
+    @Volatile private var dpdfDenoiser: com.rvc.app.nativeengine.DpdfDenoiser? = null
+
     @Synchronized fun enableGtcrn(model: java.io.File) {
-        if (!com.rvc.app.nativeengine.GtcrnAssets.isVerified(model)) throw IllegalArgumentException("GTCRN 模型未通过 SHA-256 验签")
+        require(com.rvc.app.nativeengine.GtcrnAssets.isVerified(model)) { "GTCRN 模型未通过 SHA-256 验签" }
         if (gtcrnDenoiser == null) gtcrnDenoiser = com.rvc.app.nativeengine.GtcrnDenoiser(model)
+        dpdfDenoiser?.close()
+        dpdfDenoiser = null
+        dpdfActive = false
         gtcrnEnabled = true
     }
     @Synchronized fun loadGtcrn(model: java.io.File) {
@@ -37,12 +45,42 @@ object AudioMixBus {
         gtcrnDenoiser?.close()
         gtcrnDenoiser = replacement
     }
-    fun processGtcrn(input: FloatArray, output: FloatArray, count: Int): Boolean =
-        gtcrnDenoiser?.process48k(input, output, count) == true
-    @Synchronized fun disableGtcrn() {
-        gtcrnEnabled = false
+    @Synchronized fun enableDpdf(model: java.io.File) {
+        require(com.rvc.app.nativeengine.DpdfAssets.isVerified(model)) { "DPDFNet 模型未通过 SHA-256 验签" }
+        if (dpdfDenoiser == null) dpdfDenoiser = com.rvc.app.nativeengine.DpdfDenoiser(model)
         gtcrnDenoiser?.close()
         gtcrnDenoiser = null
+        dpdfActive = true
+        gtcrnEnabled = true
+    }
+    @Synchronized fun loadDpdf(model: java.io.File) {
+        require(com.rvc.app.nativeengine.DpdfAssets.isVerified(model)) { "DPDFNet 模型未通过 SHA-256 验签" }
+        val replacement = com.rvc.app.nativeengine.DpdfDenoiser(model)
+        dpdfDenoiser?.close()
+        dpdfDenoiser = replacement
+    }
+    @Synchronized fun processGtcrn(input: FloatArray, output: FloatArray, count: Int): Boolean {
+        if (!gtcrnEnabled) return false
+        return if (dpdfActive) dpdfDenoiser?.process48k(input, output, count) == true
+        else gtcrnDenoiser?.process48k(input, output, count) == true
+    }
+    @Synchronized fun flushDpdf(output: FloatArray): Int = if (dpdfActive) dpdfDenoiser?.flush(output) ?: 0 else 0
+    @Synchronized fun isDpdfActive(): Boolean = dpdfActive
+    @Synchronized fun resetDpdf() { if (dpdfActive) dpdfDenoiser?.reset() }
+
+    @Synchronized fun disableDpdf() {
+        if (dpdfActive) gtcrnEnabled = false
+        dpdfActive = false
+        dpdfDenoiser?.close()
+        dpdfDenoiser = null
+    }
+    @Synchronized fun disableGtcrn() {
+        gtcrnEnabled = false
+        dpdfActive = false
+        gtcrnDenoiser?.close()
+        gtcrnDenoiser = null
+        dpdfDenoiser?.close()
+        dpdfDenoiser = null
     }
     @Synchronized fun loadVadModel(file: java.io.File) {
         val adapter=com.rvc.app.nativeengine.SileroVadOrtAdapter(file)

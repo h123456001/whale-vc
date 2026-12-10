@@ -22,7 +22,7 @@ ARGV="$TMP/argv.txt"
 mkdir -p "$FAKE/tools" "$FAKE/android" "$TMP/jdk/bin" "$TMP/sdk" "$TMP/home" "$TMP/fakebin"
 
 # 假 JDK / SDK：只为满足 verify.sh 开头的存在性检查。
-: > "$TMP/jdk/bin/java"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/jdk/bin/java"
 chmod +x "$TMP/jdk/bin/java"
 
 cp "$REPO/tools/verify.sh" "$FAKE/tools/verify.sh"
@@ -79,7 +79,7 @@ run_verify() {
 CASE=$((CASE + 1))
 SPACED_DIR="$TMP/aapt2 tools"
 mkdir -p "$SPACED_DIR"
-: > "$SPACED_DIR/aapt2"
+printf '#!/bin/sh\nexit 0\n' > "$SPACED_DIR/aapt2"
 chmod +x "$SPACED_DIR/aapt2"
 SPACED="$SPACED_DIR/aapt2"
 
@@ -109,7 +109,7 @@ CASE=$((CASE + 1))
 GLOB_DIR="$TMP/glob dir"
 mkdir -p "$GLOB_DIR"
 GLOB_PATH="$GLOB_DIR/aapt2*over?ide"
-: > "$GLOB_PATH"
+printf '#!/bin/sh\nexit 0\n' > "$GLOB_PATH"
 chmod +x "$GLOB_PATH"
 if run_verify "" "$GLOB_PATH"; then
   expected="-Pandroid.aapt2FromMavenOverride=$GLOB_PATH"

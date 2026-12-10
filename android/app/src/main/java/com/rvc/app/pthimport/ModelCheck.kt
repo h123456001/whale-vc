@@ -27,7 +27,15 @@ object ModelCheck {
         val len = f.length()
         if (len < 1024) return "文件太小（$len 字节）"
         if (len > Int.MAX_VALUE) return null
-        val b = RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, len) }
+        val b = if (len <= 32L * 1024 * 1024) {
+            // Use a heap buffer for small/imported artifacts: Windows cannot unlink a mapped
+            // staging file while the cleaner is deferred, and DPDF assets are small enough to
+            // validate without a lingering file mapping.
+            val bytes = f.inputStream().use { it.readBytes() }
+            java.nio.ByteBuffer.wrap(bytes)
+        } else {
+            RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, len) }
+        }
         val n = len.toInt()
         var graph: IntArray? = null
         walk(b, 0, n) { num, wire, vs, ve -> if (num == 7 && wire == 2) graph = intArrayOf(vs, ve) }?.let { return it }
