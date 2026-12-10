@@ -21,7 +21,7 @@ class CatalogV2Test {
     }
 
     @Test fun schemaOneLegacyEntryRemainsCompatible() {
-        val entry = Catalog.parse(role(schema = 1))!!.roles.single()
+        val entry = Catalog.parse(role(schema = 1, fields = JSONObject().put("license", "MIT")))!!.roles.single()
         assertEquals("pth", entry.artifact)
         assertEquals(.75f, entry.recommendedIndexRate, 0f)
         assertTrue(entry.canOneTapDownload)
@@ -31,21 +31,38 @@ class CatalogV2Test {
     }
     @Test fun schemaTwoIsAccepted() { assertEquals(2, Catalog.parse(role())!!.schema) }
     @Test fun unknownSchemaRejected() { assertNull(Catalog.parse(role(schema = 99))) }
+    @Test fun schemaAsStringIsRejectedRatherThanDowngradedToV1() {
+        assertNull(Catalog.parse("""{"schema":"2","roles":[{"id":"r","license":"unknown"}]}"""))
+    }
     @Test fun refF0HzParsed() { assertEquals(210f, Catalog.parse(role(fields = JSONObject().put("refF0Hz", 210)))!!.roles.single().refF0Hz!!, .001f) }
     @Test fun nullRefF0HzAllowed() { assertNull(Catalog.parse(role(fields = JSONObject().put("refF0Hz", JSONObject.NULL)))!!.roles.single().refF0Hz) }
-    @Test fun absurdRefF0HzRejected() { assertNull(Catalog.parse(role(fields = JSONObject().put("refF0Hz", 1500)))) }
+    @Test fun outOfRangeRefF0HzFallsBackToNull() {
+        assertNull(Catalog.parse(role(fields = JSONObject().put("refF0Hz", 1200)))!!.roles.single().refF0Hz)
+    }
     @Test fun recommendedPitchParsed() { assertEquals(-4, Catalog.parse(role(fields = JSONObject().put("recommendedPitch", -4)))!!.roles.single().recommendedPitch) }
     @Test fun recommendedPitchClampedToSupportedRange() { assertEquals(24, Catalog.parse(role(fields = JSONObject().put("recommendedPitch", 48)))!!.roles.single().recommendedPitch) }
     @Test fun recommendedIndexRateParsed() { assertEquals(.42f, Catalog.parse(role(fields = JSONObject().put("recommendedIndexRate", .42)))!!.roles.single().recommendedIndexRate, .001f) }
-    @Test fun invalidRecommendedIndexRateRejected() { assertNull(Catalog.parse(role(fields = JSONObject().put("recommendedIndexRate", 1.5)))) }
+    @Test fun invalidRecommendedIndexRateFallsBackToDefault() {
+        assertEquals(.75f, Catalog.parse(role(fields = JSONObject().put("recommendedIndexRate", 1.5)))!!.roles.single().recommendedIndexRate, 0f)
+    }
     @Test fun qdqArtifactParsed() { assertEquals("qdq", Catalog.parse(role(fields = JSONObject().put("artifact", "qdq")))!!.roles.single().artifact) }
-    @Test fun unsupportedArtifactRejected() { assertNull(Catalog.parse(role(fields = JSONObject().put("artifact", "gguf")))) }
+    @Test fun unsupportedArtifactFallsBackToPth() {
+        assertEquals("pth", Catalog.parse(role(fields = JSONObject().put("artifact", "gguf")))!!.roles.single().artifact)
+    }
     @Test fun v2UnknownLicenseCannotOneTapDownload() {
         val entry = Catalog.parse(role(fields = JSONObject().put("license", "unknown")))!!.roles.single()
         assertFalse(entry.canOneTapDownload)
     }
     @Test fun v2BlankLicenseCannotOneTapDownload() {
         val entry = Catalog.parse(role(fields = JSONObject().put("license", " ")))!!.roles.single()
+        assertFalse(entry.canOneTapDownload)
+    }
+    @Test fun v1UndeclaredLicenseAlsoFailsClosed() {
+        val entry = Catalog.parse(role(schema = 1))!!.roles.single()
+        assertFalse(entry.canOneTapDownload)
+    }
+    @Test fun placeholderLicenseCannotBypassDownloadComplianceGate() {
+        val entry = Catalog.parse(role(fields = JSONObject().put("license", "TBD")))!!.roles.single()
         assertFalse(entry.canOneTapDownload)
     }
     @Test fun knownLicenseAllowsOneTapDownload() {
@@ -67,6 +84,12 @@ class CatalogV2Test {
         val raw = JSONObject(role()).getJSONArray("roles").getJSONObject(0)
         raw.getJSONObject("files").getJSONObject("v/1").put("sha256", "ABC")
         assertNull(Catalog.parse(JSONObject(role()).put("roles", JSONArray().put(raw)).toString()))
+    }
+    @Test fun legacyV1UppercaseShaNormalizesForWireCompatibility() {
+        val raw = JSONObject(role(schema = 1)).getJSONArray("roles").getJSONObject(0)
+        raw.getJSONObject("files").getJSONObject("v/1").put("sha256", "B".repeat(64))
+        val data = Catalog.parse(JSONObject(role(schema = 1)).put("roles", JSONArray().put(raw)).toString())
+        assertEquals(sha, data!!.roles.single().files.getValue("v/1").sha256)
     }
     @Test fun uppercaseRoleShaRejectedAsNotCanonicalLowercaseHex() {
         val raw = JSONObject(role()).getJSONArray("roles").getJSONObject(0)

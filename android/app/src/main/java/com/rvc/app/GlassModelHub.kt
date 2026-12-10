@@ -450,7 +450,12 @@ private fun RowScope.ModelHubGridCard(
                 if (active) Modifier.border(1.4.dp, GlassPalette.Primary.copy(alpha = .78f), cardShape)
                 else Modifier,
             )
-            .clickable(interactionSource = interaction, indication = null, enabled = !incomplete && item.onlineEntry?.first?.canOneTapDownload != false, onClick = onPrimaryAction)
+                        .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = !incomplete && (item.localRole != null || item.onlineEntry?.first?.canOneTapDownload != false),
+                onClick = onPrimaryAction,
+            )
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -560,7 +565,7 @@ private fun RowScope.ModelHubGridCard(
                     },
                     btnShape,
                 )
-                .clickable(enabled = !active && !incomplete && !downloading && item.onlineEntry?.first?.canOneTapDownload != false, onClick = onPrimaryAction),
+                .clickable(enabled = !active && !incomplete && !downloading && (item.localRole != null || item.onlineEntry?.first?.canOneTapDownload != false), onClick = onPrimaryAction),
             contentAlignment = Alignment.Center,
         ) {
             Text(

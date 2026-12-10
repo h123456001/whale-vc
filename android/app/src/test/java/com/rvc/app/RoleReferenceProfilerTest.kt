@@ -81,6 +81,53 @@ class RoleReferenceProfilerTest {
         try { assertThrows(IllegalArgumentException::class.java){RoleReferenceProfiler.write(dir,RoleReferenceProfiler.Profile(200f,listOf(1f,2f),"x",0L))} }
         finally {dir.deleteRecursively()}
     }
+
+    @Test fun catalogReferencePreservesExistingBandsAndExtraMetadata() {
+        val dir=Files.createTempDirectory("role-meta-catalog").toFile()
+        try {
+            val initial = RoleReferenceProfiler.Profile(180f, listOf(-20f,-15f,-9f,-4f,-12f), "user reference", 42L)
+            RoleReferenceProfiler.write(dir, initial)
+            val file = File(dir, "role_meta.json")
+            val json = org.json.JSONObject(file.readText()).put("extension", "preserve-me")
+            file.writeText(json.toString())
+            RoleReferenceProfiler.writeCatalogReference(dir, 210f)
+            val saved = org.json.JSONObject(file.readText())
+            assertEquals(210.0, saved.getDouble("refF0Hz"), 0.0)
+            assertEquals("preserve-me", saved.getString("extension"))
+            assertEquals(initial.spectralBands5, RoleReferenceProfiler.read(dir)!!.spectralBands5)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun catalogReferenceRecoversFromMalformedPriorMetadata() {
+        val dir=Files.createTempDirectory("role-meta-catalog-bad").toFile()
+        try {
+            File(dir, "role_meta.json").writeText("not json")
+            RoleReferenceProfiler.writeCatalogReference(dir, 220f)
+            val saved = RoleReferenceProfiler.read(dir)!!
+            assertEquals(220f, saved.refF0Hz, 0f)
+            assertEquals(listOf(0f,0f,0f,0f,0f), saved.spectralBands5)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun catalogReferenceBoundsOversizedPriorMetadata() {
+        val dir=Files.createTempDirectory("role-meta-catalog-large").toFile()
+        try {
+            File(dir, "role_meta.json").writeBytes(ByteArray(RoleReferenceProfiler.MAX_META_BYTES + 1))
+            RoleReferenceProfiler.writeCatalogReference(dir, 230f)
+            assertTrue(File(dir, "role_meta.json").length() <= RoleReferenceProfiler.MAX_META_BYTES)
+            assertEquals(230f, RoleReferenceProfiler.read(dir)!!.refF0Hz, 0f)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun catalogReferenceRejectsF0OutsideDisplayedCalibrationRange() {
+        val dir=Files.createTempDirectory("role-meta-catalog-f0").toFile()
+        try {
+            dir.mkdirs()
+            assertThrows(IllegalArgumentException::class.java) { RoleReferenceProfiler.writeCatalogReference(dir, 69f) }
+            assertThrows(IllegalArgumentException::class.java) { RoleReferenceProfiler.writeCatalogReference(dir, 501f) }
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun metadataRequiresExactlyFiveBandsOnRead() {
         val dir=Files.createTempDirectory("role-meta-bad").toFile()
         try { File(dir,"role_meta.json").writeText("{\"refF0Hz\":200,\"spectralBands5\":[1,2],\"sourceLabel\":\"x\",\"updatedAt\":1}");assertNull(RoleReferenceProfiler.read(dir)) }

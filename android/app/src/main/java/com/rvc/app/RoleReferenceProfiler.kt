@@ -98,7 +98,7 @@ object RoleReferenceProfiler {
 
     /** Add a directory-supplied F0 hint without discarding a user's existing profile. */
     fun writeCatalogReference(roleDir: File, refF0Hz: Float) {
-        require(roleDir.isDirectory && refF0Hz.isFinite() && refF0Hz in 50f..1000f)
+        require(roleDir.isDirectory && refF0Hz.isFinite() && refF0Hz in 70f..500f)
         val metaFile = File(roleDir, "role_meta.json")
         val previous = if (metaFile.isFile && metaFile.length() <= MAX_META_BYTES) {
             runCatching { org.json.JSONObject(metaFile.readText(Charsets.UTF_8)) }.getOrNull()

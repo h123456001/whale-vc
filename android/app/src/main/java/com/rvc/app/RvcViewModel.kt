@@ -962,8 +962,12 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                         val installedId = RoleManager.importZipFile(dest, core.filesDir, expectedModelId = safeRoleId)
                         require(installedId == safeRoleId) { "下载角色 ID 与音色包清单不一致" }
                         role.refF0Hz?.let { refF0 ->
-                            RoleManager.resolveRoleDir(core.filesDir, safeRoleId)?.let { roleDir ->
+                            val roleDir = RoleManager.resolveRoleDir(core.filesDir, safeRoleId)
+                            if (roleDir == null) {
+                                android.util.Log.w("RvcViewModel", "catalog refF0Hz metadata target missing for $safeRoleId")
+                            } else {
                                 runCatching { RoleReferenceProfiler.writeCatalogReference(roleDir, refF0) }
+                                    .onFailure { android.util.Log.w("RvcViewModel", "catalog refF0Hz metadata write failed for $safeRoleId", it) }
                             }
                         }
                         dest.delete()
