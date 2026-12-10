@@ -1,7 +1,7 @@
 # 鲸变 · WhaleVC
 
-[![Release: v0.7.0](https://img.shields.io/badge/Release-v0.7.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.7.0)
-[![APK: 18.60 MiB](https://img.shields.io/badge/APK-18.60%20MiB%20(%E2%88%9278.2%25)-orange.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.7.0)
+[![Release: v0.8.0](https://img.shields.io/badge/Release-v0.8.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
+[![APK: cloud signed](https://img.shields.io/badge/APK-cloud%20signed-orange.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform: Android](https://img.shields.io/badge/Platform-Android%2010%2B-green.svg)](https://developer.android.com)
 [![Engine: Native Kotlin + ORT](https://img.shields.io/badge/Engine-48kHz%20Kotlin%20%2B%20ORT-purple.svg)](https://onnxruntime.ai)
@@ -11,12 +11,12 @@
 
 也能当离线工坊用：选一段音频或视频，整段转换成目标音色，A/B 对比后直接分享。
 
-> **核心亮点（`v0.7.0` 正式签名版已发布）**：
-> - **体积暴瘦 −78.22%**：移除 Chaquopy Python 运行时与 APK 内 14 个高通专有库，正式签名 APK 仅 **`18.60 MiB`**（`19,502,768 B`，相比 `v0.6.0` 的 `85.39 MiB`）；
-> - **手机零电脑直导原版 RVC 模型**：直接选择原版 `.pth` + 可选 `.index`，端上自动完成双档量化（标准档 / 省电档），**无需 PC 转换工具**；
-> - **免 Root 可用**：官方 Shizuku 免 Root 单向音频注入（`TX_LIVE_PUSH`）+ Root 深度兼容 + 普通试听兜底；
-> - **全原生 48 kHz 流式引擎**：纯 Kotlin + ONNX Runtime 端到端 48 kHz 推理（开箱即用 CPU 推理，可选按需许可下载高通 QNN NPU 加速包）；
-> - **官方云端签名 & 应用内一键 OTA**：GitHub Actions 正式签名发版，App 内「设置 → 检查更新」校验 SHA-256 后原地升级。
+> **核心亮点（`v0.8.0` 正式签名版已发布）**：
+> - **真·液态玻璃底栏与灵动岛**：Backdrop 2.0.0 实时背景折射、可跟手滑动导航；挖孔居中黑曜石工作台，支持触摸/音量键三档触发、横竖屏重排及大屏420dp卡片布局；Root音量键默认关闭且与零读屏无障碍互斥。
+> - **实时音频进阶**：共享48 kHz音效板（叠加/压麦）、本地黑胶流式伴奏与系统MediaSession控制、环境残差延时对齐；可选Silero VAD与GTCRN按需验签下载。
+> - **声纹与角色工作流**：一键语音自标定、参考视频/音频提取角色档案、六套音频机架预设；照片背景与主题色联动。
+> - **性能与透明工程**：端上`.pth`快编/权重复用，下载Range并发与断点续传，实时双口径延迟HUD；632项纯JVM测试，0 fail / 0 error / 0 skip。
+> - **官方云端签名与OTA**：Release资产由GitHub Actions正式签名；应用内更新校验SHA-256后再安装。正式包名`com.whalevc.app`，UI测试包`com.whalevc.design`。
 
 | 包名 | 用途 |
 |---|---|
@@ -35,27 +35,27 @@
 
 ---
 
-## 功能一览（`v0.7.0` 已实现）
+## 功能一览（`v0.8.0` 正式版）
 
-### 1. 全原生 48 kHz 实时变声引擎（M3）
-- **三档自适应推理**：标准档（300 ms）/ 省电档（500 ms）/ 高级档（250 ms），支持 `RMVPE` / `FCPE` 基频前端、`FIXED_FADE`（默认）/ `SOLA2` 拼接模式；
-- **开箱即用 + 按需加速**：内置 ONNX Runtime CPU 推理与 RNNoise 48 kHz 实时降噪；高通 QNN 2.42.0 NPU 组件在用户阅读并同意许可后按需下载（SHA-256 校验，不随 APK 捆绑）；
-- **实时保护机制**：三线程双 SPSC 环形缓冲管线、ADPF 性能提示（API 31+）、静音门限与停机安全收敛，无异常吞错。
+### 1. 液态玻璃导航与灵动岛悬浮工作台（PR #71）
+- `backdrop-android:2.0.0` 提供实时背景模糊与水滴折射底栏；手指拖动时图标同步高亮，松手才切页。
+- 黑曜石灵动岛按顶部挖孔定位，横竖屏重新居中；手机小屏展开铺满，平板/横屏展开为居中最多420dp卡片；点外部收起，静止4秒后胶囊淡化。
+- 提供仅触摸、仅音量键、混合三档模式，8dp非触摸微点隐身提示；Root音量键（默认关闭）与零读屏Accessibility互斥。
+- 四格音效板连接真实48 kHz混音总线，支持叠加/压麦；照片背景主题与主色联动。
 
-### 2. 端上原版 `.pth` + `.index` 直导与模型广场（M2）
-- **零 PC 工具直导**：直接导入标准 RVC v1 / v2（32k / 40k / 48k）原版 `.pth` 权重与 FAISS `.index` 检索文件，端上自动生成标准档 + 省电档 `stream-qdq` 模型并做干跑校验；
-- **实时可视化进度**：导入过程实时展示 `5% → 100%` 阶段进度条（`(1/2 标准档)` / `(2/2 省电档)`），顶栏 `+ 导入` 自动识别 `.pth` 与 `.zip` 智能分流；
-- **模型广场**：内置在线音色目录多镜像探测下载，支持本地音色管理与一键切换。
+### 2. 实时音频、黑胶与语音增强（PR #72/#73）
+- 48 kHz音效板与共享软限幅；本地黑胶流式伴奏及Android `MediaSession` 播放器控制，不需第三方账号。
+- RNNoise环境残差延时对齐融合；Silero VAD和GTCRN按需下载/导入并验SHA-256，不增大基础APK。
+- 一键语音自标定、参考视频/音频角色档案提取、六套广播机架预设及实时双口径延迟HUD。
 
-### 3. 免 Root（Shizuku）+ Root 双轨虚拟麦克风（M1）
-- **免 Root Shizuku 单向注入**：基于官方 Shizuku 的 `TX_LIVE_PUSH` 单向音频注入（兼容 Android 16 建轨路径）、双记忆门与看门狗自动还麦；
-- **Root 深度兼容**：保留 Root（AudioPolicy LOOP_BACK / TCP helper）单次覆盖 6 类录音源、自动避开语音唤醒（HOTWORD）、按需注入、舒适噪声、防漏音与孤儿 helper 2 秒自愈；
-- **快捷控制**：下拉通知栏「鲸变」快捷磁贴一键启停，通知栏常驻「停止」按钮。
+### 3. 全原生引擎、导入与更新（PR #67/#68及既有功能）
+- 48 kHz Kotlin + ONNX Runtime，标准/省电/高级三档；支持RMVPE/FCPE，QNN组件经用户许可后按需获取。
+- 手机上的RVC `.pth` + `.index` 导入和快编；基础模型按需下载/导入并验签。
+- 正式Release由GitHub Actions签名；App内OTA在安装前核验SHA-256。官方包`com.whalevc.app`，体验包`com.whalevc.design`。
 
-### 4. 离线工坊与本地体验
-- 音频 / 视频文件整段变声（视频自动抽音轨），原声 / 变声 **A/B 试听**，一键分享 WAV；
-- **霜玻璃 / 工程 / 哑光软质**三种界面材质 × 深色 / 浅色双主题；
-- **应用内更新**：GitHub 多镜像回退下载 → SHA-256 强校验 → 拉起系统安装器。
+### 4. CI与开源合规
+- **632项纯JVM单测**（0 fail / 0 error / 0 skip）；prod/design双变体CI构建与R8入口检查。
+- `THIRD_PARTY_NOTICES.md`列出组件许可；Echidna非商用约束与替换计划已披露。
 
 ---
 
@@ -63,10 +63,11 @@
 
 | 版本 | 正式签名产物 | 实测精确大小 | 相对 `v0.6.0` | 核心变化 |
 |---|---|---:|---:|---|
-| `v0.6.0` | `app-release.apk` | `89,538,335 B`（`85.39 MiB`） | 基线 | M1 免 Root Shizuku 注入、三线程 SPSC 管线、269 单测 |
-| **`v0.7.0`** | `app-release.apk` | **`19,502,768 B`（`18.60 MiB`）** | **−78.22%** | M2 端上 `.pth`/`.index` 直导 + M3 全原生 48 kHz 引擎 + 移除 Chaquopy 与 14 个高通专有 `.so` + 4 项入场权限门禁 + **371** 纯 JVM 单测 |
+| `v0.6.0` | ✅ 已发布 | `app-release.apk` | `89,538,335 B`（`85.39 MiB`） | 基线 | M1 免Root Shizuku注入、SPSC管线、269单测 |
+| `v0.7.0` | ✅ 已发布 | `app-release.apk` | `19,502,768 B`（`18.60 MiB`） | −78.22% vs 0.6.0 | M2端上`.pth`/`.index`导入、M3原生48kHz引擎、371单测 |
+| **`v0.8.0`** | ✅ 正式发布 | `app-release.apk` | 正式Release签名资产实测数值待发布工作流核验 | 以发布资产为准 | PR #71/#72/#73完整收官、Backdrop灵动岛/Root热键/音频进阶/632单测 |
 
-> 以上数据均为 GitHub Releases 正式签名资产实测字节数，同单位（MiB / Bytes）严格计算。已在小米 15 Pro（SM8750 / Android 16 / HyperOS）真机完成 `v0.7.0` 原生 48 kHz ORT 实时连续变声与端上 `.pth` + `.index` 全链路实测。
+> 版本APK字节数仅记录GitHub Release中的正式签名`app-release.apk`实测值；Debug或unsigned产物不用于正式体积声明。
 
 ---
 
@@ -103,13 +104,14 @@ flowchart LR
 
 ---
 
-## 路线图（`v0.8.0` 开发中）
+## 版本路线图
 
-| 版本 | 状态 | 规划内容 |
+| 版本 | 状态 | 重点方向 |
 |---|---|---|
-| `v0.6.0` | ✅ 已发布 | 免 Root Shizuku 单向注入、三线程 SPSC 管线、官方正式签名与 OTA |
-| `v0.7.0` | ✅ 已发布 | 端上 `.pth`+`.index` 直导、全原生 48 kHz ORT 引擎、APK 暴瘦至 `18.60 MiB`（−78.22%）、371 JVM 单测 |
-| **`v0.8.0`** | 🔥 **开发中** | **视觉与交互**：真·液态玻璃可滑动胶囊底栏（AGSL + 阻尼弹簧）、灵动岛悬浮工作台（游戏/聊天免切屏切音色与保命）、悬浮窗权限引导、自定义照片背景主题与自动取色、可选音量键盲操<br>**音频进阶**：48 kHz 实时音效板/语音包压麦混音、黑胶本地流式伴奏与系统 `MediaSession` 控歌（零第三方登录）、RNNoise 残差环境音延时同步、`silero-vad` 门限、一键 3 选 1 声纹自标定、6 套广播级机架预设 |
+| `v0.6.0` | ✅ 已发布 | 免Root Shizuku注入、SPSC管线、正式签名与OTA |
+| `v0.7.0` | ✅ 已发布 | 端上`.pth`导入、全原生48kHz ORT引擎 |
+| `v0.8.0` | ✅ 已发布 | 液态玻璃底栏/灵动岛、Root音量键、音效板/黑胶/降噪/声纹档案、性能HUD |
+| `v0.9.0` | 🧭 规划中 | 聚焦全芯片性能优化、替换非商用机架依赖、旗舰UI精雕；具体范围以开发与审计结果为准 |
 
 ---
 
@@ -146,7 +148,7 @@ docs/                       审计记录、实验报告与路线图
 | Qualcomm QNN | 可选：用户同意许可后通过 `QnnPack` 按需下载，不随 APK/Gradle 捆绑 |
 
 ```bash
-# 运行完整 JVM 单测（当前棘轮 371 条）+ 双变体构建校验
+# 运行完整 JVM 单测（当前棘轮 632 条）+ 双变体构建校验
 bash tools/verify.sh
 
 # 单独构建 Debug / Release
@@ -169,11 +171,9 @@ cd android
   - [rvc-ui-](https://github.com/Mavic-png/rvc-ui-)：模型管理与界面组织
   - `v0.8.0` 液态玻璃交互参考：[SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova)（GPL-3.0）、[AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)（Apache-2.0）
 
-## v0.8.0 Audio / Media preview (PR #72)
+## v0.8.0 音频与媒体功能（PR #72/#73）
 
-The in-development audio experience adds a four-slot, locally imported soundboard for short voice effects, with overlay and duck modes. A user-selected local music track is streamed through a fixed 1 MiB SPSC buffer; playback uses Android MediaCodec/MediaExtractor rather than FFmpeg. Optional system-player controls use Android MediaSession and require the user to grant notification-listener access; no third-party music account is embedded.
-
-The PR also adds opt-in RNNoise residual ambience (off by default), optional SHA-256-verified Silero VAD model download/import with an instance-local energy fallback, six bounded Echidna rack presets, and a user-triggered three-second voice calibration flow. Mixing remains attached to the existing `rvc-playback` single-writer output path. These features are under PR #72 review and are not part of the published v0.7.0 release.
+正式版已包含四槽本地音效板（叠加/压麦）、1 MiB SPSC本地黑胶流式伴奏、用户授权的Android MediaSession播放器控制、可选RNNoise环境残差对齐与Silero VAD/GTCRN按需验签下载，以及声纹标定和角色参考档案。完整版本范围与工程验证见 [`CHANGELOG.md`](CHANGELOG.md)；混音仍挂接现有`rvc-playback`单写者输出路径。
 
 
 - **开源协议**：App 源码以 **GPL-3.0** 开源（见 [`LICENSE`](LICENSE)）；第三方组件许可详见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
