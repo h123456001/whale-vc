@@ -2,11 +2,11 @@
 
 [![中文 README](https://img.shields.io/badge/README-中文-blue.svg)](README.md)
 [![Release: v0.8.0](https://img.shields.io/badge/Release-v0.8.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
-[![Main: v0.9.0 unreleased](https://img.shields.io/badge/Main-v0.9.0%20unreleased-orange.svg)](CHANGELOG.md)
+[![Main: v0.9.0](https://img.shields.io/badge/Main-v0.9.0-brightgreen.svg)](CHANGELOG.md)
 [![APK: 18.81 MiB](https://img.shields.io/badge/APK-18.81%20MiB-blue.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform: Android 10+](https://img.shields.io/badge/Platform-Android%2010%2B-green.svg)](https://developer.android.com)
-[![Tests: 868 @Test](https://img.shields.io/badge/Tests-868%20%40Test-green.svg)](tools/ci-assert-tests.py)
+[![Tests: 872 @Test](https://img.shields.io/badge/Tests-872%20%40Test-green.svg)](tools/ci-assert-tests.py)
 [![Engine: 48kHz Kotlin + ORT](https://img.shields.io/badge/Engine-48kHz%20Kotlin%20%2B%20ORT-purple.svg)](https://onnxruntime.ai)
 
 **A local, real-time AI voice changer for Android (GPL-3.0, free and open source).**
@@ -14,10 +14,9 @@ While you speak, your phone converts your voice into any RVC voice in real time,
 
 It also works as an offline workshop: pick an audio or video clip, convert the whole thing to a target voice, A/B compare, and share it.
 
-> **Version note — please read first:**
-> - The latest official release is still **v0.8.0** (published 2026-12-10). Its measured `app-release.apk` is **19,723,144 B = 18.81 MiB**, SHA-256 `cfc93d85e6f6d3787c96110e60a776c84b93c067a0e07baa6ca57e95b924ec3c`.
-> - The code `versionName` is already **0.9.0** (`versionCode` 257), but **v0.9.0 is not released**; `update.json` still points at v0.8.0 / 256. The size, signature, and OTA details of v0.9.0 will only be stated once its official release assets exist — this file does not pre-fill them.
-> - The v0.9.0 content in this README follows the latest main (`e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`; PR #79 and PR #80 both merged on 2026-12-11). Anything marked "pending on-device verification / experimental / planned" means the code is merged but not yet verified on a real device or not yet wired up — **not a promise about a released feature**.
+> **Version note:**
+> - Current `main` is the **v0.9.0 release candidate**, with `versionCode=257` and `versionName=0.9.0`. The signed package size, SHA-256, and OTA metadata will be filled from the actual official release assets.
+> - This README describes the v0.9.0 feature scope at current main (`53fdb4e2853e35b511af5426e47cef6b38adcefd`); items marked pending verification / experimental / planned still require their stated device or end-to-end validation.
 
 ---
 
@@ -26,8 +25,9 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 | Highlight | Status | In one line |
 |---|:---:|---|
 | Local real-time RVC voice changing, 48 kHz / 960-sample blocks | ✅ Landed | All inference on-device; zero cloud audio uploads, zero accounts |
-| Rootless (Shizuku) / root / listen-only three-mode injection | ✅ Landed | Virtual mic feeds any recording app; without Shizuku or root, local listen and the offline workshop still work |
-| Quick Settings tile: one-tap voice changing | ✅ Landed | One tap in the Quick Settings tile starts / stops voice changing |
+| One-tap voice changing with Shizuku → root fallback / listen-only fallback | ✅ Landed | Automatically uses an authorized injection route; local listening remains available when injection is unavailable |
+| Live ear-monitor toggle on Home / Dynamic Island | ✅ Landed | Controls local monitor playback only; disabling it does not mute virtual-mic injection |
+| New installs cover all 6 recording sources by default (including MIC) | ✅ Landed | Includes ordinary MIC sources such as WeChat / recorder; saved user selections are preserved |
 | Home-grown C++17 Whale DSP rack (WhaleRack) | ✅ Landed (listening pending verification) | Noise gate / 5-band EQ / high-pass / compressor / 16-line FDN reverb, sample-by-sample in-place processing; reverb off by default |
 | Non-commercial `libech_dsp.so` fully removed | ✅ Landed (on main) | Replaced by home-grown `libwhale_dsp.so`; **the v0.8.0 release package still contains the old `.so`** — confirm by unpacking the v0.9.0 release assets |
 | Big-core pinning (CpuPin) + ADPF + automatic tiering | ✅ Landed (pending verification) | Wired up; on-device behavior and tier thresholds await real-device calibration |
@@ -38,9 +38,9 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 | Free dual-source voice plaza, pure Apache-2.0 (PR #80) | 🧭 Planned / experimental | Parser and download-plan code plus a 6-voice catalog are merged; the plaza UI is not wired up and end-to-end import is unverified |
 | Liquid-glass bottom bar + Dynamic Island + soundboard + vinyl + photo color | ✅ Landed | Dynamic Island camera-cutout positioning across models awaits verification |
 | ROM keep-alive guidance: 5 Chinese OEMs + Samsung + AOSP | ✅ Landed | Guidance with jump links, not automatic keep-alive |
-| 868 `@Test` cases, CI ratchet floor 848 | ✅ Landed | The old README figure of 632 is obsolete; secret scanning is in CI |
+| 872 `@Test` cases, CI ratchet floor 872 | ✅ Landed | The CI gate requires zero failures and zero skips; secret scanning is in CI |
 
-> **Removed claims:** this edition no longer mentions a "real-time ear-monitor switch" — the words do not occur anywhere in the repository and no such switch exists; use local listen instead. It also no longer says "Qualcomm NPU only" or "root only" — the ORT CPU engine is the default, the QNN NPU component is off by default and downloaded on demand, and both rootless (Shizuku) and root injection are fully supported modes.
+> **Updated claims:** v0.9.0 includes a live ear-monitor switch; the older statement that no ear-monitor switch exists is obsolete. The README also does not claim "Qualcomm NPU only" or "root only": ORT CPU is the default, QNN is opt-in and downloaded on demand, and Shizuku/root injection fall back to local listening when unavailable.
 
 ---
 
@@ -49,7 +49,7 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 1. **Install:** download the latest officially signed `app-release.apk` (v0.8.0) from [Releases](https://github.com/weijievpl/whale-vc/releases/latest), or upgrade in one tap from an older build via "Settings → Check for updates". On first launch, follow the guide to grant microphone, all-files access, unrestricted background battery, and the persistent notification permission.
 2. **Get the base models:** in "Settings → Native engine", download or locally import the `HuBERT` and `RMVPE` base models (network is used only when you tap).
 3. **Import a voice:** on the "Models" page, tap **`+ Import`** at the top right and pick a stock RVC `.pth` (optionally with its `.index`) or a `.zip` voice pack; the phone quantizes and registers it automatically. A single-tier fast build is available at import time.
-4. **Go live:** on the "Bus" page, tap "Start voice changing" and listen first to confirm the result; then on the "Sound card / Virtual mic" page choose **rootless (Shizuku)** or **root** injection, and open your mic in WeChat, QQ, or a game. Or just tap the Quick Settings tile to start / stop.
+4. **Go live:** turn on **One-tap voice changing** on Home. Once the local engine is ready, it tries Shizuku injection first and automatically tries root if Shizuku is unavailable; if neither injection route works, local listening remains available. The Home page and Dynamic Island both expose the ear-monitor toggle; the Quick Settings tile can also start / stop voice changing.
 
 ---
 
@@ -66,9 +66,13 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 - RNNoise residual delay alignment; Silero VAD and GTCRN are downloaded / imported on demand with SHA-256 verification and do not enlarge the base APK.
 - One-tap voice self-calibration, voice-profile extraction from reference audio (**at most 10 seconds, at least 2 seconds**), six audio-rack presets, and a real-time dual-metric latency HUD.
 
+### 2.5 One-tap voice changing and live ear-monitor (PR #82)
+- One tap on Home starts local audio; when the engine is ready, it tries Shizuku first and switches to root if Shizuku is unavailable. Failed injection does not discard local listening. Home / Dynamic Island can independently toggle live monitoring; muting the monitor affects local playback only, not virtual-mic output.
+- New installations default to all six recording sources (including ordinary MIC, e.g. WeChat / recorder); existing saved target selections take precedence.
+
 ### 3. Fully native engine: Whale DSP rack, core pinning, and pick-one denoising (PR #79)
 - **Whale DSP rack — landed:** `whale_dsp_rack.hpp` (C++17, built as `libwhale_dsp.so`) with a noise gate (threshold −50 dB), 5-band EQ (120 / 400 / 1000 / 3000 / 8000 Hz, Q 0.9), high-pass (80 Hz), compressor (threshold −24 dB, ratio 3.0), and 16-line FDN reverb (wet 0.12); sample-by-sample in-place processing with zero heap allocation on the hot path. **Reverb is off by default** and none of the six presets enables it. Airwindows Galactic is a reverb-topology reference only — **no upstream code was ported**. Real-device listening is pending verification.
-- **Non-commercial dependency removed:** neither `jniLibs` nor CMake contains `libech_dsp.so` any more; `EchidnaRack.kt` now loads `whale_dsp` (the class is still named `EchidnaRack`, in name only). Caveat: the v0.8.0 release package still contains the old `.so`; "fully removed" holds for main / the unreleased v0.9.0 build.
+- **Non-commercial dependency removed:** neither `jniLibs` nor CMake contains `libech_dsp.so`; `EchidnaRack.kt` now loads `whale_dsp` (the class name remains for compatibility). The older v0.8.0 release still contains the old `.so`; the v0.9.0 release asset will be inspected as part of release verification.
 - **Performance tuning — landed (pending verification):** big-core pinning with CpuPin (feature / synthesis threads pinned, ORT thread affinity, playback thread on a big core), Android 12+ (API 31+) ADPF performance-hint sessions, and DeviceTierAutoTuner adapting thread counts and tiers from logical-core count / big-core IDs — wired up, with on-device behavior and tier thresholds awaiting real-device calibration.
 - **Oboe AAudio output is experimental:** off by default, requires an explicit user opt-in (and API ≥ 26 with AEC available), and falls back to AudioTrack on failure; pending on-device verification.
 - **Denoising is pick-one, not three stacked layers:** RNNoise (default light denoising, landed), GTCRN (on-demand, signature-verified download; the model is not bundled in the APK; landed, pending verification), DPDFNet (a Debug experiment switch, this process only, landed latency **20 ms** — 2 hops × 480 samples @48 kHz; Kotlin / ORT parity and device acceptance are unfinished). Enabling one disables the others.
@@ -88,7 +92,7 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 - **The Shizuku channel is pending on-device verification** (no device evidence for the SELinux / permission chain); root volume keys have been verified on a real Xiaomi 15 Pro. Note: the phase-8 file `ShizukuInputTransport.kt` does not exist on main; main uses `ShizukuVolumeKeyTransport.kt` + `VolumeKeyUserService.kt`.
 
 ### 6. CI and open-source compliance
-- **868 `@Test` annotations** (counted in source), **CI ratchet floor 848** (`DEFAULT_MIN_TESTS` in `tools/ci-assert-tests.py`); the old README / CHANGELOG figure of 632 is obsolete. 868 is an annotation count, not a claim of "all passing" — green status is defined by GitHub Actions records.
+- **872 `@Test` annotations** (counted in source), **CI ratchet floor 872** (`DEFAULT_MIN_TESTS` in `tools/ci-assert-tests.py`); the old README / CHANGELOG figure of 632 is obsolete. 872 is an annotation count, not a claim of "all passing" — green status is defined by GitHub Actions records.
 - Secret scanning is in CI (the `secrets` job in `verify.yml` and `release.yml` both run `tools/check-no-secrets.sh`); Release builds have R8 obfuscation enabled, but the R8 keep-assertion script (`tools/assert-r8-m1-keeps.py`) is **not wired into CI** — the compliance gate is "partially landed", not "both gates fully wired".
 - PR #80's own verify run and the post-merge main run both finished Status Success (all 3 jobs passed); the post-merge main run for PR #79 also finished Status Success. See `CHANGELOG.md`.
 
@@ -101,7 +105,7 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 | `v0.6.0` | ✅ Released | `app-release.apk` | `89,538,335 B` (`85.39 MiB`) | Baseline | M1 rootless Shizuku injection, SPSC pipeline, 269 tests |
 | `v0.7.0` | ✅ Released | `app-release.apk` | `19,502,768 B` (`18.60 MiB`) | −78.22% vs 0.6.0 | M2 on-device `.pth` / `.index` import, M3 native 48 kHz engine, 371 tests |
 | **`v0.8.0`** | ✅ Officially released | `app-release.apk` | **`19,723,144 B` (`18.81 MiB`)**, SHA-256 `cfc93d85…4ec3c` | Per release assets | PR #71 / #72 / #73 closed out: liquid glass / Dynamic Island / root hotkeys / audio upgrades / 632 tests (old figure, see below) |
-| `v0.9.0` | 🧭 Pre-release section, unreleased | — | — | PR #79 / #80 merged into main; size, signature, and OTA will follow the official release assets |
+| `v0.9.0` | ✅ Release candidate (tag / cloud-signed release workflow follows) | Official Release `app-release.apk` | To be measured from release asset | — | Native Whale DSP, performance tuning, one-tap voice changing / live ear-monitor and all six recording sources, 872 tests |
 
 > APK byte counts record only the measured officially signed `app-release.apk` from GitHub Releases; Debug or unsigned builds are never used for official size claims. The v0.8.0 figure of 18.81 MiB was re-measured for this edition (the old README left it blank as "pending release-workflow verification"; the ~18.9 MiB in the task brief overstates it by about 0.09 MiB and has been corrected).
 
@@ -148,7 +152,7 @@ flowchart LR
 | `v0.6.0` | ✅ Released | Rootless Shizuku injection, SPSC pipeline, official signing and OTA |
 | `v0.7.0` | ✅ Released | On-device `.pth` import, fully native 48 kHz ORT engine |
 | `v0.8.0` | ✅ Released | Liquid-glass bottom bar / Dynamic Island, root volume keys, soundboard / vinyl / denoising / voice profiles, performance HUD |
-| `v0.9.0` | 🧭 Pre-release section, unreleased | Native DSP rack (WhaleRack) and CpuPin / ADPF tuning, DPDFNet experiment, generic voice plaza (planned); PR #79 / #80 merged into main — scope follows the release assets and on-device acceptance |
+| `v0.9.0` | ✅ Release candidate (tag / cloud-signed release workflow follows) | Native Whale DSP, CpuPin / ADPF, experimental Oboe / DPDFNet, automatic voice changing and live ear-monitor; the voice plaza remains planned / experimental |
 
 ---
 
@@ -190,7 +194,7 @@ docs/catalog/               Voice-plaza catalog data v2 (PR #80, planned / exper
 | Qualcomm QNN | Optional: downloaded on demand via `QnnPack` after you accept the license; never bundled with the APK / Gradle |
 
 ```bash
-# Full JVM test suite (868 @Test annotations in source, CI ratchet floor 848) + dual-variant build check
+# Full JVM test suite (872 @Test annotations in source, CI ratchet floor 872) + dual-variant build check
 bash tools/verify.sh
 
 # Build Debug / Release separately

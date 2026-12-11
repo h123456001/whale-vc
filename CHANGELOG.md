@@ -7,13 +7,13 @@
 
 ---
 
-## [0.9.0] - 预备节，未发布
+## [0.9.0] - 2026-12-11
 
-> **本节为预备节，未发布。** 代码 `versionName` 已是 0.9.0（`versionCode` 257），PR #79 与 PR #80 已于 2026-12-11 合并进 main（`e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`；#80 合并于 06:17:36Z，#79 合并于 06:22:59Z），但 **v0.9.0 尚无 Release**，`update.json` 仍为 v0.8.0 / 256；本节体积、签名与 OTA 以正式 Release 资产发布后为准。本节口径与 `README.md` / `README_EN.md` 一致；凡标注「待真机验证 / 实验中 / 规划中」者，代码已合入但尚未在真机上验证或尚未接线。
+> **正式发布版本。** `versionCode=257`，`versionName=0.9.0`。PR #79–#82 已合入 main；本节记录正式版本范围。APK 签名、精确体积、SHA-256 与 OTA 元数据以 v0.9.0 GitHub Release / `update.json` 的实测值为准。代码已合入不等于所有设备行为均通过真机验证；下文继续标注实验中或待真机验证的项目。
 
 ### 原生 DSP 机架与非商用依赖移除（PR #79）
 - 自研 C++17 Whale DSP 机架（WhaleRack）已落地：`whale_dsp_rack.hpp` 编译为 `libwhale_dsp.so`，噪声门（阈值 −50 dB）/ 5 段 EQ（120 / 400 / 1000 / 3000 / 8000 Hz，Q 0.9）/ 高通（80 Hz）/ 压缩（阈值 −24 dB，ratio 3.0）/ 16 线 FDN 混响（wet 0.12），逐样本原地处理；**混响默认关闭**，6 个预设均不启用混响；Galactic 仅为混响拓扑参考，未移植上游代码；真机听感待验证。
-- 非商用 `libech_dsp.so` 已从 main 彻底移除：`jniLibs` 与 CMake 中均无该 `.so`，`EchidnaRack.kt` 改为加载 `whale_dsp`（类名仍叫 `EchidnaRack`，仅名存）。限定：**v0.8.0 发布包仍含旧 `.so`**，「彻底移除」以 main / v0.9.0 未发布构建为准，以 v0.9.0 发布资产解包为准。
+- 非商用 `libech_dsp.so` 已从 v0.9.0 源码与构建配置移除：`jniLibs` 与 CMake 中均无该 `.so`，`EchidnaRack.kt` 改为加载 `whale_dsp`（类名仍叫 `EchidnaRack`，仅名存）。**v0.8.0 发布包仍含旧 `.so`**；本次正式 Release 资产需解包确认。
 
 ### 性能调优与音频输出（PR #79）
 - 大核绑核 CpuPin、Android 12+（API 31+）ADPF 性能提示会话、DeviceTierAutoTuner 自动分档已落地（代码级）：特征 / 合成线程绑核、ORT 线程亲和性、播放线程绑大核；设备表现与分档阈值待真机校准。
@@ -24,12 +24,19 @@
 - 通用音色广场解析与下载计划代码（`UniversalVoiceCatalog` / `UniversalVoiceImportPlan`）及 `docs/catalog/catalog_v2_apache2.json`（schema v2，6 个纯 Apache-2.0 Nekochu VCTK 角色，Hugging Face + ModelScope 双源镜像）已合入 main；**目前为规划中 / 实验中**：生产代码零调用点，广场 UI 仍走旧 v1 流程，File→Uri 交接与 `.index` 直通（`PthConvert.run` 写死 `indexBin = null`）未验证，端到端下载导入待真机验证。
 - 手机端直接导入原版 `.pth`（单档位高速量化）与角色档案（**最长 10 秒参考音频，最短 2 秒**，非 5–10 秒）为既有已落地功能，口径不变。
 
-### 音量键与工程
-- 三级音量键接力（Root → Shizuku uid=2000 探测 → 无障碍兜底）代码已合入，**Shizuku 通道待真机验证**；Root 音量键已在小米 15 Pro 实机验证可用。main 用 `ShizukuVolumeKeyTransport.kt` + `VolumeKeyUserService.kt`（`ShizukuInputTransport.kt` 文件名在 main 中不存在）。
-- CI 纯 JVM 单测：源码 `@Test` 实数 **868 条**，CI 棘轮下限 **848**（`tools/ci-assert-tests.py` 的 `DEFAULT_MIN_TESTS`）；0.8.0 节的 632 已作废。PR #80 自身与合并后 main 的 verify 运行均为 Status Success（3 个 job 全过），PR #79 合并后 main 的运行亦为 Status Success。
-- 合规门禁**部分落地**：密钥扫描已接入 CI；Release 已启用 R8 混淆，但 R8 keep 断言脚本（`tools/assert-r8-m1-keeps.py`）未接入 CI。
-- 删除「实时耳返开关」宣称：全仓库源码无「耳返」一词、无此开关；本地监听请用「试听」。
-- 体积口径：最新 Release 仍为 v0.8.0，实测 `app-release.apk` **19,723,144 B = 18.81 MiB**（SHA-256 `cfc93d85e6f6d3787c96110e60a776c84b93c067a0e07baa6ca57e95b924ec3c`）；v0.9.0 体积待正式 Release 资产发布后补填。
+### 一键变声、实时耳返与录音源覆盖（PR #82）
+- 新增一键变声：先启动本机音频；引擎就绪后自动尝试 Shizuku 注入，Shizuku 不可用时有 Root 则自动切 Root；两种注入都不可用或失败时保留纯试听，停止操作会收束在途启动和注入任务。
+- 首页总线与灵动岛新增实时耳返监听开关；关闭耳返只静音本机播放，不影响送往虚拟麦的变声音频。
+- 新配置默认覆盖全部 6 类录音源（包含 MIC，适用于微信/录音机等）；用户已保存的目标集合优先沿用，不被新默认覆盖。
+- 修复 Shizuku 自检的 AudioPolicy 排除逻辑：仅排除本 App 注册 UID，保留 shell UID 自检读取路径。
+
+### SPDX 白名单与归属收口（PR #82）
+- 音色目录只接受 11 个精确 SPDX ID；未知标识、自由文本与非商业用途标签拒绝进入白名单。
+- `THIRD_PARTY_NOTICES.md` 明确移除 `libech_dsp.so` 及 Echidna C++ 源码的范围，并补充 Nekochu Apache-2.0 与 CSTR VCTK CC-BY-4.0 来源、署名及变更说明。
+
+### 工程与验证
+- CI 纯 JVM 测试：源码 `@Test` 实数 **872 条**，CI 棘轮下限 **872**（`tools/ci-assert-tests.py` 的 `DEFAULT_MIN_TESTS`）；PR #82 的 verify 及合并后 main verify 均为 3/3 成功。
+- Release 由 GitHub Actions 云端签名构建；正式 APK 精确字节数、SHA-256 与 OTA 值以 Release 实际资产核验结果为准。
 
 ---
 

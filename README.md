@@ -2,11 +2,11 @@
 
 [![English README](https://img.shields.io/badge/README-English-blue.svg)](README_EN.md)
 [![Release: v0.8.0](https://img.shields.io/badge/Release-v0.8.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
-[![Main: v0.9.0 未发布](https://img.shields.io/badge/Main-v0.9.0%20%E6%9C%AA%E5%8F%91%E5%B8%83-orange.svg)](CHANGELOG.md)
+[![Main: v0.9.0](https://img.shields.io/badge/Main-v0.9.0-brightgreen.svg)](CHANGELOG.md)
 [![APK: 18.81 MiB](https://img.shields.io/badge/APK-18.81%20MiB-blue.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform: Android 10+](https://img.shields.io/badge/Platform-Android%2010%2B-green.svg)](https://developer.android.com)
-[![Tests: 868 @Test](https://img.shields.io/badge/Tests-868%20%40Test-green.svg)](tools/ci-assert-tests.py)
+[![Tests: 872 @Test](https://img.shields.io/badge/Tests-872%20%40Test-green.svg)](tools/ci-assert-tests.py)
 [![Engine: 48kHz Kotlin + ORT](https://img.shields.io/badge/Engine-48kHz%20Kotlin%20%2B%20ORT-purple.svg)](https://onnxruntime.ai)
 
 **安卓端本地实时 AI 变声器（GPL-3.0 开源免费）。**
@@ -14,10 +14,9 @@
 
 也能当离线工坊用：选一段音频或视频，整段转换成目标音色，A/B 对比后直接分享。
 
-> **版本口径说明（请先读这段）：**
-> - 最新正式 Release 仍是 **v0.8.0**（2026-12-10 发布），实测 `app-release.apk` 为 **19,723,144 B = 18.81 MiB**，SHA-256 `cfc93d85e6f6d3787c96110e60a776c84b93c067a0e07baa6ca57e95b924ec3c`。
-> - 代码 `versionName` 已是 **0.9.0**（`versionCode` 257），但 **v0.9.0 尚未发布**，`update.json` 仍为 v0.8.0 / 256；v0.9.0 的体积、签名与 OTA 以正式 Release 资产为准，本文件不预填。
-> - 本 README 描述的 v0.9.0 内容以最新 main（`e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`，PR #79 与 PR #80 均已于 2026-12-11 合并）为准；凡标注「待真机验证 / 实验中 / 规划中」的功能，均指代码已合入但尚未在真机上验证或尚未接线，**不是已发布功能的承诺**。
+> **版本说明：**
+> - 当前 main 对应鲸变 **v0.9.0 正式发行候选**，`versionCode=257`、`versionName=0.9.0`；Release 工作流生成的签名包体、SHA-256 与 OTA 数据会在正式资产发布后按实测补入本页。
+> - 本 README 描述 v0.9.0 功能范围，以当前 main（`53fdb4e2853e35b511af5426e47cef6b38adcefd`）为准；标注「待真机验证 / 实验中 / 规划中」的功能仍需对应设备或端到端验证。
 
 ---
 
@@ -26,8 +25,9 @@
 | 亮点 | 状态 | 一句话说明 |
 |---|:---:|---|
 | 本地实时 RVC 变声，48 kHz / 960 块 | ✅ 已落地 | 全程手机本地推理，零云端音频上传，零账号登录 |
-| 免 Root（Shizuku）/ Root / 纯试听三模融合 | ✅ 已落地 | 虚拟麦注入进任意录音应用；无 Shizuku 且无 Root 时仍可用本地试听与离线工坊 |
-| 快捷磁贴一键变声 | ✅ 已落地 | 下拉快捷设置磁贴点一下即启动 / 停止变声 |
+| Rootless (Shizuku) → Root 自动回退 / 纯试听兜底一键变声 | ✅ 已落地 | 启动后自动选择授权可用的注入通道；注入不可用仍保留本机试听 |
+| 首页 / 灵动岛实时耳返监听 | ✅ 已落地 | 独立开关本机耳返播放；关闭只静音本机监听，不影响虚拟麦注入 |
+| 新配置默认覆盖 6 类录音源（含 MIC） | ✅ 已落地 | 覆盖普通 MIC（如微信 / 录音机）及其余录音源；已有用户设置保留 |
 | 自研 C++17 Whale DSP 机架（WhaleRack） | ✅ 已落地（真机听感待验证） | 噪声门 / 5 段 EQ / 高通 / 压缩 / 16 线 FDN 混响，逐样本原地处理；混响默认关闭 |
 | 非商用 `libech_dsp.so` 已彻底移除 | ✅ 已落地（main） | 改由自研 `libwhale_dsp.so` 接管；**v0.8.0 发布包仍含旧 `.so`**，以 v0.9.0 发布资产解包为准 |
 | 大核绑核 CpuPin + ADPF + 自动分档 | ✅ 已落地（待真机验证） | 代码已接线；设备表现与分档阈值待真机校准 |
@@ -38,9 +38,9 @@
 | 零元双源音色广场（纯 Apache-2.0，PR #80） | 🧭 规划中 / 实验中 | 解析与下载计划代码、6 角色目录数据已合入；广场 UI 未接线，端到端导入待验证 |
 | 液态玻璃底栏 + 灵动岛 + 音效板 + 黑胶 + 照片取色 | ✅ 已落地 | 灵动岛多机型挖孔定位待真机验证 |
 | ROM 保活引导：5 国产 + 三星 + AOSP | ✅ 已落地 | 形式为引导跳转，非自动保活 |
-| 868 条 `@Test`，CI 棘轮下限 848 | ✅ 已落地 | 旧版 README 的 632 已作废；密钥扫描已接入 CI |
+| 872 条 `@Test`，CI 棘轮下限 872 | ✅ 已落地 | 872 条源码测试，CI 逐项验证零失败 / 零跳过；密钥扫描已接入 CI |
 
-> **已删除的旧描述**：本版不再写「实时耳返开关」——全仓库源码中无「耳返」一词、无此开关；本地监听请用「试听」。也不再写「仅高通 NPU」「仅 Root」——ORT CPU 是默认引擎，QNN NPU 组件默认关闭、按需下载；免 Root（Shizuku）与 Root 均为正式支持的注入模式。
+> ~~已删除的旧描述~~：本版确认并提供「实时耳返监听」开关，不再沿用旧版「尚无耳返」说明。也不再写「仅高通 NPU」「仅 Root」——ORT CPU 是默认引擎，QNN NPU 组件默认关闭、按需下载；Shizuku 与 Root 注入均可用，无注入权限时保留纯试听。
 
 ---
 
@@ -49,7 +49,7 @@
 1. **安装**：从 [Releases](https://github.com/weijievpl/whale-vc/releases/latest) 下载最新正式签名 `app-release.apk`（v0.8.0），或在旧版 App 内「设置 → 检查更新」一键 OTA 升级。首次进入按引导授予麦克风、全部文件访问、后台电池无限制与常驻通知权限。
 2. **拿基础模型**：在「设置 → 原生引擎」点击下载或本地导入 `HuBERT` 与 `RMVPE` 基础模型（仅在你主动点击时联网）。
 3. **导入音色**：在「模型」页点右上角 **`+ 导入`**，直接选原版 RVC `.pth`（可附 `.index`）或 `.zip` 音色包，手机端自动完成量化注册；需要单档快编时可在导入时只建单档。
-4. **开变声**：在「总线」页点「启动变声」先试听确认效果；随后在「声卡 / 虚拟麦」页选择 **免 Root（Shizuku）** 或 **Root** 注入模式，再去微信 / QQ / 游戏开麦即可。也可以下拉快捷设置磁贴一键启动 / 停止。
+4. **开变声**：在首页打开「一键变声」；本机音频引擎就绪后会先尝试 Shizuku 注入，Shizuku 不可用时自动尝试 Root；注入权限均不可用或失败时，仍保留纯试听。首页与灵动岛均可切换耳返监听；下拉快捷设置磁贴也可一键启停。
 
 ---
 
@@ -66,9 +66,13 @@
 - RNNoise 环境残差延时对齐融合；Silero VAD 和 GTCRN 按需下载 / 导入并验 SHA-256，不增大基础 APK。
 - 一键语音自标定、参考音频提取角色档案（**最长 10 秒，最短 2 秒**）、六套音频机架预设及实时双口径延迟 HUD。
 
+### 2.5 一键变声与实时耳返监听（PR #82）
+- 首页一键启动本机音频；引擎就绪后优先走 Shizuku，缺少 Shizuku 时检测 Root 并切换；注入失败也不丢本机试听。首页 / 灵动岛可独立开关实时耳返，关闭监听只静音本机播放，不会静音虚拟麦输出。
+- 新安装配置默认覆盖全部 6 类录音源（含普通 MIC，例如微信 / 录音机）；原有用户保存的目标列表继续优先使用。
+
 ### 3. 全原生引擎：Whale DSP 机架、绑核与降噪三选一（PR #79）
 - **Whale DSP 机架已落地**：`whale_dsp_rack.hpp`（C++17，编译为 `libwhale_dsp.so`），噪声门（阈值 −50 dB）、5 段 EQ（120 / 400 / 1000 / 3000 / 8000 Hz，Q 0.9）、高通（80 Hz）、压缩（阈值 −24 dB，ratio 3.0）、16 线 FDN 混响（wet 0.12）；逐样本原地处理，热路径零堆分配。**混响默认关闭**，6 个预设均不启用混响。Airwindows Galactic 仅为混响拓扑参考，**未移植上游代码**。真机听感待验证。
-- **非商用依赖已移除**：`jniLibs` 与 CMake 中均已无 `libech_dsp.so`，`EchidnaRack.kt` 改为加载 `whale_dsp`（类名仍叫 `EchidnaRack`，仅名存）。限定：v0.8.0 发布包仍含旧 `.so`；「彻底移除」以 main / v0.9.0 未发布构建为准。
+- **非商用依赖已移除**：`jniLibs` 与 CMake 中均已无 `libech_dsp.so`，`EchidnaRack.kt` 改为加载 `whale_dsp`（类名仍叫 `EchidnaRack`，仅名存）。v0.8.0 的既有 Release 仍含旧 `.so`；v0.9.0 正式 Release 资产将按发版核验清单解包验证。
 - **性能调优已落地（待真机验证）**：大核绑核 CpuPin（特征 / 合成线程绑核、ORT 线程亲和性、播放线程绑大核）、Android 12+（API 31+）ADPF 性能提示会话、DeviceTierAutoTuner 按逻辑核数 / 大核 id 自适应线程与档位——代码已接线，设备表现与分档阈值待真机校准。
 - **Oboe AAudio 输出为实验中**：默认关闭，需用户显式开启（且 API ≥ 26、AEC 可用），失败自动回退 AudioTrack；待真机验证。
 - **降噪是互斥三选一，不是三级叠加**：RNNoise（默认轻降噪，已落地）、GTCRN（按需验签下载，模型不随 APK 打包，已落地，待真机验证）、DPDFNet（Debug 实验开关，仅本次进程，落地延迟 **20 ms**，即 2 hops × 480 采样 @48 kHz；Kotlin / ORT 一致性与设备验收未完成）。三者开启其一即关闭其余。
@@ -88,7 +92,7 @@
 - **Shizuku 通道待真机验证**（SELinux / 权限链无设备证据）；Root 音量键已在小米 15 Pro 实机验证可用。注意：第 8 炮的 `ShizukuInputTransport.kt` 文件名在 main 中不存在，main 用的是 `ShizukuVolumeKeyTransport.kt` + `VolumeKeyUserService.kt`。
 
 ### 6. CI 与开源合规
-- **868 条 `@Test`**（源码注解实数），**CI 棘轮下限 848**（`tools/ci-assert-tests.py` 的 `DEFAULT_MIN_TESTS`）；旧版 README / CHANGELOG 的 632 已作废。868 只是源码注解数，不等于「已跑通」——全绿以 GitHub Actions 记录为准。
+- **872 条 `@Test`**（源码注解实数），**CI 棘轮下限 872**（`tools/ci-assert-tests.py` 的 `DEFAULT_MIN_TESTS`）；旧版 README / CHANGELOG 的 632 已作废。872 只是源码注解数，不等于「已跑通」——全绿以 GitHub Actions 记录为准。
 - 密钥扫描已接入 CI（`verify.yml` 的 `secrets` job 与 `release.yml` 均跑 `tools/check-no-secrets.sh`）；Release 已启用 R8 混淆，但 R8 keep 断言脚本（`tools/assert-r8-m1-keeps.py`）**未接入 CI**——合规门禁为「部分落地」，不是「双重门禁已全接入」。
 - PR #80 自身与合并后 main 的 verify 运行均为 Status Success（3 个 job 全过）；PR #79 合并后 main 的运行亦为 Status Success。详见 `CHANGELOG.md`。
 
@@ -100,8 +104,8 @@
 |---|---|---:|---:|---|
 | `v0.6.0` | ✅ 已发布 | `app-release.apk` | `89,538,335 B`（`85.39 MiB`） | 基线 | M1 免 Root Shizuku 注入、SPSC 管线、269 单测 |
 | `v0.7.0` | ✅ 已发布 | `app-release.apk` | `19,502,768 B`（`18.60 MiB`） | −78.22% vs 0.6.0 | M2 端上 `.pth` / `.index` 导入、M3 原生 48 kHz 引擎、371 单测 |
-| **`v0.8.0`** | ✅ 正式发布 | `app-release.apk` | **`19,723,144 B`（`18.81 MiB`）**，SHA-256 `cfc93d85…4ec3c` | 以发布资产为准 | PR #71 / #72 / #73 完整收官、液态玻璃 / 灵动岛 / Root 热键 / 音频进阶 / 632 单测（旧数，见下） |
-| `v0.9.0` | 🧭 预备节，未发布 | — | — | PR #79 / #80 已合并进 main；体积、签名与 OTA 以正式 Release 资产发布后为准 |
+| `v0.8.0` | ✅ 正式发布 | `app-release.apk` | `19,723,144 B`（`18.81 MiB`），SHA-256 `cfc93d85…4ec3c` | 以发布资产为准 | 液态玻璃 / 灵动岛 / 音频进阶 / 632 单测（历史数） |
+| **`v0.9.0`** | 🚀 正式发行 | Release `app-release.apk` | 以正式资产实测数据为准 | — | 原生 Whale DSP、性能调优、一键变声与耳返、872 单测 |
 
 > 版本 APK 字节数仅记录 GitHub Release 中的正式签名 `app-release.apk` 实测值；Debug 或 unsigned 产物不用于正式体积声明。v0.8.0 的 18.81 MiB 是本次核实重测的实测值（旧版 README 曾留空「待发布工作流核验」；任务书所称 ~18.9 MiB 高估约 0.09 MiB，已纠正）。
 
@@ -148,7 +152,7 @@ flowchart LR
 | `v0.6.0` | ✅ 已发布 | 免 Root Shizuku 注入、SPSC 管线、正式签名与 OTA |
 | `v0.7.0` | ✅ 已发布 | 端上 `.pth` 导入、全原生 48 kHz ORT 引擎 |
 | `v0.8.0` | ✅ 已发布 | 液态玻璃底栏 / 灵动岛、Root 音量键、音效板 / 黑胶 / 降噪 / 声纹档案、性能 HUD |
-| `v0.9.0` | 🧭 预备节，未发布 | 原生 DSP 机架（WhaleRack）与 CpuPin / ADPF 调优、DPDFNet 实验、通用音色广场（规划中）；PR #79 / #80 已合并进 main，具体范围以发布资产与真机验收为准 |
+| `v0.9.0` | ✅ 正式发版候选（tag / 云端签名发布流程随后执行） | 原生 DSP（WhaleRack）、CpuPin / ADPF、Oboe / DPDFNet 实验、自动变声与实时耳返；音色广场仍为规划 / 实验功能 |
 
 ---
 
@@ -190,7 +194,7 @@ docs/catalog/               音色广场目录数据 v2（PR #80，规划中 / �
 | Qualcomm QNN | 可选：用户同意许可后通过 `QnnPack` 按需下载，不随 APK / Gradle 捆绑 |
 
 ```bash
-# 运行完整 JVM 单测（当前 @Test 实数 868 条，CI 棘轮下限 848 条）+ 双变体构建校验
+# 运行完整 JVM 单测（当前 @Test 实数 872 条，CI 棘轮下限 872 条）+ 双变体构建校验
 bash tools/verify.sh
 
 # 单独构建 Debug / Release
