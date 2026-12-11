@@ -42,7 +42,7 @@
 ## 交付
 - 初始 DPDF 流式实现与测试提交：`47081ce4947752fef03776f36bc071509952af5f`（`测试：补齐 DPDF 流式一致性边界`）。
 - 短流尾帧修复及回归测试提交：`30724ab77f47cd3d6a066ed0a2a5f59ca0e7fd40`（`修复：补齐 DPDF 短流 flush`）。
-- PR：[#91](https://github.com/weijievpl/whale-vc/pull/91)，目标 `main`；推送最终报告后回读核实 PR 状态与 HEAD。
+- PR：[#91](https://github.com/weijievpl/whale-vc/pull/91)，目标 `main`；GitHub 回读状态为 `OPEN`，fork 分支与 PR head 一致，base 为 `1cfe0360b67f0cde85749155764d2a660b8a011d`。
 
 ## 文件系统边界说明
 Gradle、Python、APK、测试结果及显式临时日志均使用 `E:/WhaleVC/...`。一次 CRLF 检查命令输出过长，终端工具自动把截断输出缓存到 `C:\Users\Administrator\AppData\Local\hermes\cache\terminal-output\out-1797027651-58008-2520.log`；这是工具自动行为，未读取或删除该文件。因此不能宣称本轮绝对没有任何 C 盘写入。后续输出已控制为短结果。
