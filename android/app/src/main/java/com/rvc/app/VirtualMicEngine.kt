@@ -185,9 +185,11 @@ object VirtualMicEngine {
     //      启动前先 source env.sh(assets 带一份)。
 
     @Volatile private var helperProc: java.lang.Process? = null
+    private var rootHelperLaunch: RootHelperLaunch? = null // guarded by lifecycleCleanupLock
     @Volatile private var sinkStream: java.io.OutputStream? = null
     @Volatile private var sinkPath: String? = null
     @Volatile private var helperDir: String = ""
+    private val helperAssetsLock = Any() // stage dex/env outside lifecycleCleanupLock; serialize shared files
 
     // ============ 【v0.4.4 / P0-01】helper 生命周期代际号 ============
     //
@@ -519,18 +521,32 @@ object VirtualMicEngine {
             // 取消 = 本请求被更新的请求（或 release）取代，既不是成功也不是失败。
             // UI 必须能把「建立中」复位，但不能用取消去覆盖新请求的提示语。
             var cancelled = false
+            var pendingSocket: java.net.Socket? = null
+            var startLaunch: RootHelperLaunch? = null
+            fun cancelStart(phase: String) {
+                err = "$ERR_SUPERSEDED（gen=$gen，阶段=$phase）"
+                diag("启动作废：$err")
+                cancelled = true
+                cleanupHelper(gen, reason = "启动取消")
+            }
             try {
                 val su = suPath() ?: throw IllegalStateException("需要 root（未找到可用的 su）")
                 // 【P0-01】落盘前确认自己仍是 owner：
                 // 若期间又有人 startHelper，本次启动应立即作废，
                 // 否则两个线程会同时 stageAssets + 抢同一个 dex/env.sh。
-                if (!isOwner(gen)) {
-                    err = "已被更新的启动请求取代（gen=$gen）"
-                    diag("启动作废：$err")
-                    cancelled = true
+                val staged = synchronized(helperAssetsLock) {
+                    val canStage = synchronized(lifecycleCleanupLock) {
+                        helperStartRequests.isCurrent(startRequest) && isOwner(gen)
+                    }
+                    if (!canStage) false else {
+                        stageAssets(ctx)?.let { throw IllegalStateException(it) }
+                        true
+                    }
+                }
+                if (!staged) {
+                    cancelStart("落盘前")
                     return@Thread
                 }
-                stageAssets(ctx)?.let { throw IllegalStateException(it) }
 
                 val dir = helperDir
                 val status = "$dir/inject_status.txt"
@@ -619,8 +635,6 @@ object VirtualMicEngine {
                     "[ -e '$dir/stop' ] || break; " +
                     "rm -f '$dir/stop'; sleep 0.12; done; " +
                     "rm -f '$dir/stop'"
-                suExec(su, setup)
-                    .waitFor(20, java.util.concurrent.TimeUnit.SECONDS)
 
                 // 启 helper：第一个参数是端口，传 0 = 由系统分配（动态端口）。
                 // 【v0.2.2】固定端口 17321 一旦被别的进程占用，App 就永远
@@ -667,23 +681,44 @@ object VirtualMicEngine {
                 // helper 会自我退出并释放 AudioPolicy（实测发现过孤儿 helper
                 // 长期残留——root 进程不参与 LMK，必须自愈）。
                 val run = "echo ${android.os.Process.myPid()} > '$dir/app_pid'; " +
-                    "cd '$dir' && . '$dir/env.sh' && " +
-                    "VMIC_STATE_DIR='$dir' " +
-                    "CLASSPATH='$dir/vmic_inject.dex' nohup /system/bin/app_process " +
+                    "cd '$dir' || exit 125; . '$dir/env.sh' || exit 125; " +
+                    "export VMIC_STATE_DIR='$dir' CLASSPATH='$dir/vmic_inject.dex'; " +
+                    "exec /system/bin/app_process " +
                     "/system/bin VmicInject 0 ${presetList(targets)} app " +
                     "excludeuid=${ctx.applicationInfo.uid} " +
-                    ">>'$bootLog' 2>&1 &"
-                // 【P0-01】拉起前最后一道 owner 校验：
-                // 到这里已经过了 stageAssets + 清场（数秒），期间用户完全可能又点了一次。
-                // 若已不是 owner，绝不 fork 新 helper —— 否则会出现两个 helper
-                // 抢同一个 AudioPolicy 槽位（系统只允许一个 LOOP_BACK 策略）。
-                if (!isOwner(gen)) {
-                    err = "已被更新的启动请求取代（gen=$gen，阶段=fork 前）"
-                    diag("启动作废：$err")
-                    cancelled = true
+                    ">>'$bootLog' 2>&1"
+                // 最后一次资格检查、发布取消许可、su 拉起和 PID 握手与 release 共用锁。
+                // shell 必须先登记 PID 再检查许可；exec 保持 PID，禁止后台 fork 脱离清理。
+                // Creating the private launch token is file I/O, so do it before taking the
+                // lifecycle lock. If the request went stale, the unused token is removed below.
+                val launch = RootHelperLaunch(java.io.File(dir), gen)
+                val launched = helperStartRequests.runIfCurrent(startRequest, lifecycleCleanupLock) {
+                    if (!isOwner(gen)) false else {
+                        rootHelperLaunch = launch
+                        startLaunch = launch
+                        val proc = suExec(su, launch.command(setup + "; " + launch.preparedCommand() + launch.permissionCheck() + run))
+                        helperProc = proc
+                        val pidDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3)
+                        while (!launch.hasPid() && proc.isAlive && System.nanoTime() < pidDeadline) Thread.sleep(20)
+                        check(launch.hasPid()) { "Root helper 启动 PID 握手超时" }
+                        true
+                    }
+                }
+                if (!launched) {
+                    runCatching { launch.cancel() }
+                    launch.removePidFile()
+                    cancelStart("fork 前")
                     return@Thread
                 }
-                helperProc = suExec(su, run)
+
+                // 清场完成前不能读共享 status/log，避免把上一代端口当成本代。
+                val prepareDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20)
+                while (isOwner(gen) && startLaunch?.isPrepared() != true && System.nanoTime() < prepareDeadline) Thread.sleep(20)
+                if (!isOwner(gen)) {
+                    cancelStart("清场握手")
+                    return@Thread
+                }
+                check(startLaunch?.isPrepared() == true) { "Root helper 清场握手超时" }
 
                 // 【v0.2.9】启动后实证校验：16 秒内必须拿到 port。
                 // 失败时把**真实原因**查出来告诉用户，而不是干巴巴的"未就绪"。
@@ -711,9 +746,7 @@ object VirtualMicEngine {
                     // 一旦不是 owner 就必须立刻停手：继续读下去只会把**别人**的
                     // status/log 当自己的，然后抛出一个错误的"未就绪"。
                     if (!isOwner(gen)) {
-                        err = "已被更新的启动请求取代（gen=$gen，阶段=轮询）"
-                        diag("启动作废：$err")
-                        cancelled = true
+                        cancelStart("轮询")
                         return@Thread
                     }
                     // 同时读 status 与 log：有些情况下 status 没写成（进程被杀在写之前），
@@ -873,18 +906,20 @@ object VirtualMicEngine {
                             (actual?.let { "（helper 日志显示实际监听 $it）" } ?: "") +
                             "｜${dbg.replace("\n", " ").take(260)}")
                 }
-                sinkStream = sock.getOutputStream()
+                pendingSocket = sock
+                val output = sock.getOutputStream()
                 // 【P1-G】必须发 VMIC 握手头，否则 helper 在读到第一个样本时就判
                 // 「魔数不对（期望 VMIC）」并立即断连 —— 表现是 App 显示已注册、
                 // 端口也连上了，但一帧数据都进不去，对方听到静音。
                 // 协议：b"VMIC" + 1 字节版本号（helper 侧 MAGIC + VER=1）。
                 runCatching {
-                    sinkStream?.write(byteArrayOf('V'.code.toByte(), 'M'.code.toByte(),
+                    output.write(byteArrayOf('V'.code.toByte(), 'M'.code.toByte(),
                         'I'.code.toByte(), 'C'.code.toByte(), 1))
-                    sinkStream?.flush()
+                    output.flush()
                 }.onFailure { throw IllegalStateException("VMIC 握手写失败: $it") }
                 val committed = synchronized(lifecycleCleanupLock) {
-                    if (!life.isOwner(gen)) false else synchronized(this) {
+                    if (!life.isOwner(gen) || !helperStartRequests.isCurrent(startRequest)) false else synchronized(this) {
+                        sinkStream = output
                         currentSink = TcpInjectSink(gen)
                         currentGen = gen
                         currentMode = InjectMode.ROOT
@@ -893,23 +928,24 @@ object VirtualMicEngine {
                     }
                 }
                 if (!committed) throw IllegalStateException(ERR_SUPERSEDED)
+                pendingSocket = null // ownership transferred to sinkStream
                 diag("helper READY presets=${presetList(targets)} tcp=$port gen=$gen")
                 WhaleVcTileService.requestSync(ctx)
                 ok = true
             } catch (t: Throwable) {
                 err = t.message ?: t.javaClass.simpleName
-                lastError = err
+                cancelled = !isOwner(gen) || !helperStartRequests.isCurrent(startRequest)
+                if (!cancelled) lastError = err
                 diag("helper 启动失败: $err（gen=$gen）")
                 // 【P0-01】失败清理必须带自己的代际号：
                 // 如果期间已经有人启动新一代，这里的清理会被 isOwner 拦掉，
                 // 不会把别人刚起来的 helper 停掉。
                 cleanupHelper(gen, reason = "启动失败回滚")
+            } finally {
+                runCatching { pendingSocket?.close() }
+                // 每条 return 和异常均经过终态票；cancelStart 已交付时会被抑制。
+                finishStart(gen, ticket, ok, err, cancelled, onState)
             }
-            // 【v0.4.10a / P1-C】三条出口（成功 / 失败 / 被取代）在这里汇合，
-            // 由 finishStart 统一做「只回调一次」与「不覆盖新请求状态」的收尾。
-            // 旧实现在三处 return@Thread 前直接返回，跳过了这一行 →
-            // onState 永不执行 → _injectOpening 永不复位 → 开关永久禁用。
-            finishStart(gen, ticket, ok, err, cancelled, onState)
         }, "vmic-start").start()
     }
 
@@ -1122,6 +1158,10 @@ object VirtualMicEngine {
      */
     private fun cleanupDetached(gen: Int, reason: String = "", expectedBinder: android.os.IBinder? = null) {
         // 从这里开始才是"当前会话独占"的清理区。
+        val launch = rootHelperLaunch?.takeIf { it.generation == gen }
+        if (launch != null && !launch.cancel()) {
+            diag("Root helper 启动许可本地撤销失败（gen=$gen），改由 root 清场脚本撤销")
+        }
         val wasRegistered = registered
         val streamToFlush = sinkStream
         val oldSink = currentSink
@@ -1167,12 +1207,13 @@ object VirtualMicEngine {
                     "c=\$(tr '\\0' ' ' < \$p/cmdline 2>/dev/null); " +
                     "case \"\$c\" in *VmicInject*) kill -9 \${p#/proc/} 2>/dev/null;; " +
                     "esac; done; }; " +
+                    (launch?.revokeCommand() ?: "") +
                     "touch '$helperDir/stop' 2>/dev/null; " +
                     // ① 给 helper 优雅注销 AudioPolicy 的时间（每 300ms 检查一次）
                     "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do " +
                     "alive || break; sleep 0.25; done; " +
                     // ② 还在就兜底强杀
-                    "force; sleep 0.5; " +
+                    (launch?.stopCommand() ?: "") + "force; sleep 0.5; " +
                     // ③ 等进程彻底消失（AudioPolicy 随进程死亡释放）
                     "for i in 1 2 3 4 5 6; do " +
                     "alive || break; sleep 0.2; done; " +
@@ -1188,8 +1229,15 @@ object VirtualMicEngine {
                 }
             }
         }
-        runCatching { helperProc?.destroy() }
-        helperProc = null
+        if (launch != null && rootHelperLaunch === launch) {
+            runCatching { helperProc?.destroy() }
+            helperProc = null
+            launch.removePidFile()
+            rootHelperLaunch = null
+        } else if (rootHelperLaunch == null) {
+            runCatching { helperProc?.destroy() }
+            helperProc = null
+        }
         diag("cleanup 完成（gen=$gen ${reason}）")
     }
 

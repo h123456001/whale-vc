@@ -17,16 +17,17 @@
 - 通用音色目录仅放行 11 个精确 SPDX ID：Apache-2.0、MIT、BSD-2-Clause、BSD-3-Clause、CC0-1.0、CC-BY-4.0、ISC、Unlicense、GPL-3.0、GPL-3.0-only、LGPL-3.0。未知、自由文本、research/non-commercial/noncommercial/仅供/非商业全部拒绝。
 - `THIRD_PARTY_NOTICES.md` 澄清 `libech_dsp.so` 与 Echidna C++ 源码/头文件已移除，兼容 Kotlin 类名及 JNI 符号保留，DSP 实现为 WhaleVC C++17 `libwhale_dsp.so`；新增 Nekochu Apache-2.0 模型与 CSTR VCTK CC-BY-4.0 正式署名、来源链接及变更说明。
 
-## 本地实测
+## 本地实测（当前 follow-up 快照）
 
-- `:app:testProdDebugUnitTest :app:assembleProdDebug :app:assembleProdRelease`（含 HelperStartRequestGate 停止竞态修复）：`BUILD SUCCESSFUL`，2m57s，102 actionable tasks（22 executed、80 up-to-date）。
+- Root 启动/停止竞态收口：每代 `RootHelperLaunch` 使用独立 permit、PID 文件和 token；Root 的资格检查、`suExec` 拉起及 PID 握手在 `runIfCurrent(..., lifecycleCleanupLock)` 内与 `release()` 线性化；shell 使用 `exec /system/bin/app_process`，延迟阶段仍检查 permit；清理按代际和对象身份撤销 permit、再执行 stop/回收。Root 的取消出口统一由 `finally` 调用一次 `finishStart(...)`。资源落盘位于生命周期锁外，并由独立资源锁串行化。
+- 首次 focused 编译暴露了 source guard 的字符串插值错误（`InjectP0SourceGuardTest.kt:89`，`Unresolved reference 'helperDir'`）；已修正为字面量 `${'$'}helperDir`，未改变生产逻辑。随后 `:app:testProdDebugUnitTest --tests 'com.rvc.app.InjectP0SourceGuardTest' --tests 'com.rvc.app.V090OneTapFeaturePolicyTest'`：`BUILD SUCCESSFUL`，41s，26 actionable tasks（2 executed、24 up-to-date）。
+- 当前完整命令 `:app:testProdDebugUnitTest :app:assembleProdDebug :app:assembleProdRelease`：`BUILD SUCCESSFUL`，3m02s，102 actionable tasks（21 executed、81 up-to-date）。Release 仍有 R8/Kotlin metadata 兼容警告，未阻断构建。
 - `python tools/ci-assert-tests.py`：JUnit `872` tests，0 failures、0 errors、0 skipped（94 个 XML 文件）；源码 `@Test=872`，下限 872，通过。
 - `python tools/test-ci-assert-tests.py`：15/15 通过，覆盖正例与 XML 损坏、跳过、失败、错误、数量差异等负控。
-- ProdDebug APK：`58,089,824` bytes，SHA-256 `f1cce3e1f8a46abfb7327b7b9fa69a744902cd61afbaf8dfe5e63e5a7d58eb59`。
-- Unsigned ProdRelease APK：`19,783,995` bytes，SHA-256 `9e88054ade495086f1ff06167952e6f82da79f546828ec62448457bb9833ff67`。
-- 两包各含 23 个 `.so`，包含 `lib/arm64-v8a/libwhale_dsp.so`；未发现 `libech_dsp.so` 或 `.onnx`。
-- `git diff --check` 通过。新分支新增 4 个 JVM 测试方法，测试门槛从基线 868 上调到 872。
-- Release 构建有 R8/Kotlin metadata 兼容警告，未阻断构建。PR #82 的 Actions run `48759160856`（旧 head `c81bb8a`）三项关键检查通过、CodeRabbit 跳过；PR 已合并。真机双界面/注入验证未完成。
+- 当前 ProdDebug APK：`58,103,676` bytes，SHA-256 `18eddb9c8aaf4369d481707a97b5d95329ed40551193e222695e9f8ee90ed2c7`。
+- 当前 unsigned ProdRelease APK：`19,788,855` bytes，SHA-256 `4c6dd1cdb12efbbedc609fd541e7847441fb7029e77badddb6aadb1ac301c73d`。
+- 两包各含 23 个 `.so`，包含 `lib/arm64-v8a/libwhale_dsp.so`；未发现 `libech_dsp.so` 或 `.onnx`。`git diff --check` 通过（仅有已知 LF→CRLF 提示）。
+- 本 follow-up 仍仅为本地分支 `fix/v090-helper-start-release-race`，没有新增 PR/远端 CI；PR #82 的 Actions run `48759160856` 仍只证明旧 head `c81bb8a`，且 PR 已合并。真机双界面/注入验证未完成。
 
 ## 未验证边界
 

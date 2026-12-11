@@ -72,6 +72,8 @@ class V090OneTapFeaturePolicyTest {
         val rootLifecycle = rootStart.substringAfter("val startSession = runCatching {").substringBefore("}.getOrElse")
         assertTrue(rootLifecycle.contains("synchronized(lifecycleCleanupLock)"))
         assertTrue(rootLifecycle.indexOf("helperStartRequests.isCurrent(startRequest)") < rootLifecycle.indexOf("life.beginAfterCleanup"))
+        assertTrue("Root fork must be serialized with release", rootStart.contains("helperStartRequests.runIfCurrent(startRequest, lifecycleCleanupLock)"))
+        assertTrue("Cancellation must pass through the one-shot terminal callback", rootStart.contains("fun cancelStart("))
 
         val release = engine.substringAfter("fun release(ctx: Context? = null)")
             .substringBefore("fun releaseIfOwner(")

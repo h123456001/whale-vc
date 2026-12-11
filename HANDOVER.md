@@ -1,7 +1,7 @@
 # RVC Mobile — 架构与交接文档
 
 > 给接手这个项目的 AI / 工程师看。读完这一份应该能定位任何一处代码、知道哪些坑已经踩过。
-> 最后更新：v0.4.2a（versionCode 40）
+> 最后复核：2026-12-11；当前代码基线 v0.9.0（versionCode 257）
 
 ---
 
@@ -28,8 +28,8 @@ Android 上的**实时变声 + 虚拟声卡注入**应用。
 │   ├── app/src/main/
 │   │   ├── java/com/rvc/app/              # Kotlin（Compose UI + 引擎桥）
 │   │   ├── python/                         # Chaquopy 侧的 Python 推理
-│   │   ├── cpp/                            # JNI（rnnoise / echidna）
-│   │   ├── jniLibs/arm64-v8a/              # 预编译 .so（QNN/ORT/ech_dsp/rnnoise）
+│   │   ├── cpp/                            # JNI 与 WhaleVC 自研 C++17 DSP（含兼容 JNI 符号名）
+│   │   ├── jniLibs/arm64-v8a/              # 预编译 .so（QNN/ORT/RNNoise 等；不含 libech_dsp.so）
 │   │   └── assets/vmicinject/              # 注入 helper 的 dex + env.sh
 │   └── app/build.gradle.kts                # versionCode/versionName 在这里
 ├── loop_test/                              # 数值验收脚本（L4/L5/L6）
@@ -100,8 +100,9 @@ SPEAK_HOLD_BLOCKS = 2   # 说完后继续走模型的块数
    480 样本/帧；契约是 int16 量程(±32768)，v0.3.3 起进出做 ×32768 / ÷32768
    若开关打开而量程错 → 放大几百倍 → 后面全程削波
 
-③ 效果机架 Echidna（可选）                  AppAudioPreview.kt:226 → EchidnaRack
-   噪声门/EQ/压缩，native 实现（libech_dsp.so）
+③ 效果机架（兼容名 EchidnaRack，可选）       AppAudioPreview.kt:226 → EchidnaRack
+   噪声门/EQ/压缩；底层由 WhaleVC 自研 C++17 libwhale_dsp.so 实现。
+   上游 libech_dsp.so 与 Echidna C++ 源码/头文件已移除；仅保留兼容 Kotlin 类名与 JNI 符号名。
    v0.3.3 加自愈：连续 3 块 out_pk > in_pk*2.5 且 >1.0 → 自动旁路并落盘日志
 
 ④ 交给 Python                              AppAudioPreview.kt:262 → core.pyOnnxPush(bytes)

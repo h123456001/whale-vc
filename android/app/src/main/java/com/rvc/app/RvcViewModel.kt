@@ -2816,7 +2816,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     fun setHighpassOn(v: Boolean) { _highpassOn.value = v; core.prefs.edit().putBoolean("rack_hpf_on", v).apply(); onParamsChanged() }
     fun setHighpassHz(v: Float) { _highpassHz.value = v; core.prefs.edit().putFloat("rack_hpf_hz", v).apply() }
 
-    /** 当前机架参数 → echidna JSON 预设（供 AppAudioPreview 建引擎）。 */
+    /** 当前机架参数 → 兼容 EchidnaRack JSON 预设（供 AppAudioPreview 建引擎）。 */
     fun rackJson(): String? {
         if (!_rackEnabled.value) return null
         val p = EchidnaRack.Params(
