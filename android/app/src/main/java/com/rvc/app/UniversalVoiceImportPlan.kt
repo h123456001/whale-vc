@@ -3,6 +3,7 @@ package com.rvc.app
 import com.rvc.app.pthimport.PthConvert
 import com.rvc.app.pthimport.PthImport
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 
 /**
@@ -16,22 +17,20 @@ import java.security.MessageDigest
  *  4. 模型准入：PthImport.openPth + PthImport.info + PthConvert.checkAdmissible
  *    （f0=1、v1/v2、32k/40k/48k 三项）；
  *  5. 量化入库：调用方持本计划的 QuantizeHandoff，走既有 M2 链
- *     PthConvert.run → RoleManager.registerImportedRole → PthInstall.publish；
+ *     PthConvert.runFiles → RoleManager.registerImportedRole → PthInstall.publish；
  *  6. 基频写入：RoleReferenceProfiler.writeCatalogReference(roleDir, refF0Hz)。
  *
- * 两个明确的衔接边界（未编造调用，分报告有编号）：
- *  - PthConvert.run 只接受 content Uri，而本计划下载产物是 File；File→Uri 的衔接
- *    方式在 main 中未核实到既有先例（FileProvider 现有授权路径未覆盖下载目录），
- *    由落地 PR 确认；
- *  - PthConvert.run 当前写死 indexBin=null（PthConvert.kt），广场 .index 直通
- *    RoleManager.registerImportedRole 的 indexBin 参数需要落地改动或调用方自行
- *    拷贝，本模块只输出 indexFile 与目标文件名，不编造调用。
+ * 衔接方式（U-03/U-04 已关闭）：下载产物 File 经 PthConvert.runFiles 直调，
+ * 不经 content Uri；声明了 .index 的角色其 indexFile 在同一 staged 暂存目录内
+ * 转换并直通 PthImportResult.indexBin，index 转换失败 = 整单失败，绝不静默丢
+ * index。localImportRequest 做落盘复核：角色本身无 index 时正常放行，声明了
+ * index 但落盘文件缺失/不可读时直接拒绝（返回 null）。
  *
  * 除 downloadAll 的默认下载器与第 4/6 步外，其余函数均为纯 JVM 可跑
- * （build / sha256Hex / verifyDownloaded / quantizeHandoff 不碰 Android API；
+ * （build / sha256Hex / verifyDownloaded / quantizeHandoff / localImportRequest 不碰 Android API；
  *  build 内部的 RoleManager.rolesDir 只做 File 目录操作）。
  *
- * 基线：WhaleVC main 0d24b738（2026-12-11 核对）。
+ * 基线：WhaleVC main a82a372（2026-12-11 核对，U-03/U-04 关闭改动）。
  */
 object UniversalVoiceImportPlan {
 
@@ -72,7 +71,7 @@ object UniversalVoiceImportPlan {
         val totalBytes: Long,
     )
 
-    /** 交给 M2 量化链的 handoff 数据（调用方据此调 PthConvert.run / registerImportedRole）。 */
+    /** 交给 M2 量化链的 handoff 数据（调用方据此调 PthConvert.runFiles / registerImportedRole）。 */
     data class QuantizeHandoff(
         val pthFile: File,
         val indexFile: File?,
@@ -107,7 +106,7 @@ object UniversalVoiceImportPlan {
             }
             add(ImportStep(ImportStepKind.VERIFY_FILES, "本地重算 size + SHA-256，复验已下载文件"))
             add(ImportStep(ImportStepKind.INSPECT_PTH, "打开 .pth 核对 f0/version/sr 准入"))
-            add(ImportStep(ImportStepKind.QUANTIZE_AND_REGISTER, "M2 量化直导并注册角色（调用方执行，见文件头衔接边界）"))
+            add(ImportStep(ImportStepKind.QUANTIZE_AND_REGISTER, "M2 量化直导并注册角色（PthConvert.runFiles，index 直通 indexBin）"))
             if (entry.refF0Hz != null) {
                 add(ImportStep(ImportStepKind.WRITE_REFERENCE, "写入角色舒适基频 ${entry.refF0Hz} Hz"))
             }
@@ -211,15 +210,48 @@ object UniversalVoiceImportPlan {
         }
     }
 
-    /** 产出交给 M2 量化链的 handoff 数据（不直接调 PthConvert.run，见文件头衔接边界）。 */
+    /**
+     * 产出交给 M2 量化链的 handoff 数据（不直接调 PthConvert.runFiles）。
+     * 声明了 .index 时 indexFile 原样透传，绝不因落盘缺失静默置 null；
+     * 缺失/不可读由 localImportRequest 拒绝、runFiles 前置校验整单失败。
+     */
     fun quantizeHandoff(plan: Plan): QuantizeHandoff = QuantizeHandoff(
         pthFile = plan.pthDest,
-        indexFile = plan.indexDest?.takeIf { it.isFile },
+        indexFile = plan.indexDest,
         displayName = plan.entry.name,
         suggestedVid = plan.roleId,
         sampleRate = plan.entry.sampleRate,
         version = plan.entry.version,
     )
+
+    /** PthConvert.runFiles 的入参包（纯 JVM，不引入 Context）。 */
+    data class LocalImportRequest(
+        val pthFile: File,
+        val indexFile: File?,
+        val displayName: String,
+    )
+
+    /**
+     * 落盘复核后产出 runFiles 入参包，调用方一行直调：
+     * PthConvert.runFiles(ctx, req.pthFile, req.indexFile, req.displayName, progress, onFail)。
+     * 语义与广场整单失败一致：角色本身无 index（indexDest == null 且条目未声明
+     * index）正常放行、indexFile = null；声明了 index 但落盘文件缺失/不可读/
+     * 为空/为符号链接则直接拒绝（返回 null），绝不静默丢 index。
+     * .pth 落盘缺失/不可读/为空/为符号链接同样返回 null。
+     */
+    fun localImportRequest(plan: Plan): LocalImportRequest? {
+        if (!isReadableRegularFile(plan.pthDest)) return null
+        val indexDest = plan.indexDest
+        if (indexDest == null) {
+            if (plan.entry.index != null) return null
+            return LocalImportRequest(pthFile = plan.pthDest, indexFile = null, displayName = plan.entry.name)
+        }
+        if (!isReadableRegularFile(indexDest)) return null
+        return LocalImportRequest(pthFile = plan.pthDest, indexFile = indexDest, displayName = plan.entry.name)
+    }
+
+    private fun isReadableRegularFile(file: File): Boolean =
+        !Files.isSymbolicLink(file.toPath()) && file.isFile && file.canRead() && file.length() > 0
 
     /**
      * 把广场 refF0Hz 写入已落地的角色目录（role_meta.json）。

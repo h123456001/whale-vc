@@ -83,10 +83,10 @@ def l1_static():
     else:
         ok("无空 onClick（假交互清零）")
 
-    # 2. 裸颜色：配色必须只在 UiPalette 里定义
+    # 2. 裸颜色：配色必须只在 GlassPalette 里定义
     naked = []
     for p in kt_files():
-        if os.path.basename(p) in {"UiPalette.kt", "GlassPalette.kt"}:
+        if os.path.basename(p) in {"GlassPalette.kt"}:
             continue
         n = len(re.findall(r"Color\(0x", read(p)))
         if n:
@@ -94,7 +94,7 @@ def l1_static():
     if naked:
         fails.append("裸 Color(0xFF 违反单一点色: %s" % ", ".join(naked))
     else:
-        ok("配色收敛在 UiPalette（0 处裸色）")
+        ok("配色收敛在 GlassPalette（0 处裸色）")
 
     # 3. 块注释提前闭合：KDoc 里出现 /* 或路径通配会把后面代码当注释，
     #    曾导致 333 条级联假错，排查一整轮
@@ -1478,7 +1478,7 @@ def l35_lifecycle():
     else:
         ok("引擎停止后 WaveCanvas 取消逐帧循环并归零")
 
-    # 原型壳替代旧 BusScreen 后仍必须接起全局真实状态源；否则 UI 虽能编译，
+    # 原型壳替代旧总线页后仍必须接起全局真实状态源；否则 UI 虽能编译，
     # 但 root/吞吐/RMS 永远停在初始值，属于“假真实数据”。
     if "vm.refreshGuard()" not in shell_ui or "vm.startInjectStats()" not in shell_ui or \
             "vm.stopInjectStats()" not in shell_ui:

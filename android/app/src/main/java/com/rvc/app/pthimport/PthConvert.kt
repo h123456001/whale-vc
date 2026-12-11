@@ -50,13 +50,84 @@ object PthConvert {
         buildBothTiers: Boolean = false,
     ): PthImportResult? {
         require(preferredTier == "std" || preferredTier == "b50") { "preferredTier 必须为 std 或 b50" }
+        return runOnce(ctx, uri.toString(), displayName, progress, onFail, preferredTier, buildBothTiers, indexFile = null) { inPth ->
+            ctx.applicationContext.contentResolver.openInputStream(uri)?.use { input ->
+                inPth.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+                true
+            } ?: false
+        }
+    }
+
+    /**
+     * 本地 File 入口（广场下载落盘直导，关闭 U-03/U-04）：不经 content Uri，
+     * .pth 拷贝到 cache work/in.pth 后与 Uri 入口共用同一份量化逻辑，源文件不被修改/删除。
+     * indexFile 非 null 时在同一 staged 暂存目录内经 IndexConvert.runFile 转换并填入
+     * PthImportResult.indexBin；index 转换失败 = 整单失败（onFail + 清理 staged），
+     * 绝不静默丢 index（与 SAF 路径的 warning 语义不同，SAF 路径不变）。
+     */
+    fun runFiles(
+        ctx: Context,
+        pthFile: File,
+        indexFile: File? = null,
+        displayName: String,
+        progress: (String, Int) -> Unit,
+        onFail: (String) -> Unit,
+        preferredTier: String = "std",
+        buildBothTiers: Boolean = false,
+    ): PthImportResult? {
+        require(preferredTier == "std" || preferredTier == "b50") { "preferredTier 必须为 std 或 b50" }
+        validateLocalInputs(pthFile, indexFile)?.let { reason ->
+            onFail(reason)
+            return null
+        }
+        val indexKey = indexFile?.let { "|index:${it.canonicalPath}|${it.length()}|${it.lastModified()}" } ?: ""
+        val key = "file:${pthFile.canonicalPath}|${pthFile.length()}|${pthFile.lastModified()}$indexKey"
+        return runOnce(ctx, key, displayName, progress, onFail, preferredTier, buildBothTiers, indexFile = indexFile) { inPth ->
+            pthFile.inputStream().use { input ->
+                inPth.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+            }
+            true
+        }
+    }
+
+    /**
+     * 本地输入前置校验（纯 JVM 可测）：返回拒绝原因，null 为通过。
+     * .pth 与（非 null 的）.index 均须存在、为普通文件、可读、长度 > 0、非符号链接；
+     * 符号链接拒绝防下载目录外逃逸。
+     */
+    internal fun validateLocalInputs(pthFile: File, indexFile: File?): String? {
+        validateLocalFile(pthFile, ".pth")?.let { return it }
+        if (indexFile != null) validateLocalFile(indexFile, ".index")?.let { return it }
+        return null
+    }
+
+    private fun validateLocalFile(file: File, label: String): String? {
+        if (Files.isSymbolicLink(file.toPath())) return "$label 文件是符号链接，拒绝导入：${file.name}"
+        if (!file.exists()) return "$label 文件不存在：${file.name}"
+        if (!file.isFile) return "$label 不是普通文件：${file.name}"
+        if (!file.canRead()) return "$label 文件不可读：${file.name}"
+        if (file.length() <= 0) return "$label 文件为空：${file.name}"
+        return null
+    }
+
+    private fun runOnce(
+        ctx: Context,
+        convertOnceKey: String,
+        displayName: String,
+        progress: (String, Int) -> Unit,
+        onFail: (String) -> Unit,
+        preferredTier: String,
+        buildBothTiers: Boolean,
+        indexFile: File?,
+        stageInput: (File) -> Boolean,
+    ): PthImportResult? {
         val appCtx = ctx.applicationContext
-        return PthInstall.convertOnce(uri.toString(), displayName) {
+        return PthInstall.convertOnce(convertOnceKey, displayName) {
             val work = Files.createTempDirectory(appCtx.cacheDir.toPath(), "pthimport-").toFile()
             var staged: File? = null
             var result: PthImportResult? = null
             try {
-                result = convert(appCtx, uri, displayName, work, progress, onFail, preferredTier, buildBothTiers) { staged = it }
+                result = convert(appCtx, displayName, work, progress, onFail, preferredTier, buildBothTiers, indexFile, stageInput) { staged = it }
             } catch (_: ImportFailed) {
                 result = null
             } catch (e: Exception) {
@@ -72,13 +143,14 @@ object PthConvert {
 
     private fun convert(
         ctx: Context,
-        uri: Uri,
         displayName: String,
         work: File,
         progress: (String, Int) -> Unit,
         onFail: (String) -> Unit,
         preferredTier: String,
         buildBothTiers: Boolean,
+        indexFile: File?,
+        stageInput: (File) -> Boolean,
         onStaged: (File) -> Unit,
     ): PthImportResult? {
         fun fail(reason: String): Nothing {
@@ -87,9 +159,7 @@ object PthConvert {
         }
         progress("正在读取 .pth…", 5)
         val inPth = File(work, "in.pth")
-        ctx.contentResolver.openInputStream(uri)?.use { input ->
-            inPth.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
-        } ?: fail("无法读取所选文件")
+        if (!stageInput(inPth)) fail("无法读取所选文件")
         if (!hasDiskHeadroom(ctx, inPth.length(), 3)) {
             fail("存储空间不足：导入需要约 ${inPth.length() * 3 / 1024 / 1024} MB 可用空间")
         }
@@ -109,11 +179,12 @@ object PthConvert {
                 }
             }
             val cal = PthImport.readCal(kit.calBin, emb)
-            val vid = cleanVoiceId(displayName)
+            val vid = ArchivePathSafety.validateModelId(cleanVoiceId(displayName))
             val rolesDir = File(ctx.filesDir, "roles").also {
                 require(it.mkdirs() || it.isDirectory) { "无法访问音色目录" }
             }
             val staged = File(rolesDir, ".pth-stage-$vid-${System.currentTimeMillis()}")
+            require(staged.canonicalFile.parentFile == rolesDir.canonicalFile) { "导入暂存目录超出音色目录" }
             require(staged.mkdirs()) { "无法创建导入暂存目录" }
             onStaged(staged)
             val env = OrtEnvironment.getEnvironment()
@@ -145,6 +216,16 @@ object PthConvert {
                 outputs[tier] = out
                 if (tier == "std") System.gc()
             }
+            val indexBin = if (indexFile == null) {
+                null
+            } else {
+                progress("正在转换索引…", 97)
+                try {
+                    IndexConvert.runFile(ctx, indexFile, vid, staged).outputFile
+                } catch (e: Exception) {
+                    fail("索引转换失败：${PthImportErrors.userMessage(e)}")
+                }
+            }
             progress("正在注册音色…", 97)
             PthImportResult(
                 vid = vid,
@@ -152,12 +233,12 @@ object PthConvert {
                 version = info.version,
                 generatorStd = outputs["std"],
                 generatorB50 = outputs["b50"],
-                indexBin = null,
+                indexBin = indexBin,
             )
         }
     }
 
-    private fun cleanVoiceId(displayName: String): String {
+    internal fun cleanVoiceId(displayName: String): String {
         var vid = displayName.substringBeforeLast('.')
             .replace(Regex("[^\\p{L}\\p{N}-]+"), "_")
             .trim('_')
