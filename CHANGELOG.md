@@ -7,6 +7,32 @@
 
 ---
 
+## [0.9.0] - 预备节，未发布
+
+> **本节为预备节，未发布。** 代码 `versionName` 已是 0.9.0（`versionCode` 257），PR #79 与 PR #80 已于 2026-12-11 合并进 main（`e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`；#80 合并于 06:17:36Z，#79 合并于 06:22:59Z），但 **v0.9.0 尚无 Release**，`update.json` 仍为 v0.8.0 / 256；本节体积、签名与 OTA 以正式 Release 资产发布后为准。本节口径与 `README.md` / `README_EN.md` 一致；凡标注「待真机验证 / 实验中 / 规划中」者，代码已合入但尚未在真机上验证或尚未接线。
+
+### 原生 DSP 机架与非商用依赖移除（PR #79）
+- 自研 C++17 Whale DSP 机架（WhaleRack）已落地：`whale_dsp_rack.hpp` 编译为 `libwhale_dsp.so`，噪声门（阈值 −50 dB）/ 5 段 EQ（120 / 400 / 1000 / 3000 / 8000 Hz，Q 0.9）/ 高通（80 Hz）/ 压缩（阈值 −24 dB，ratio 3.0）/ 16 线 FDN 混响（wet 0.12），逐样本原地处理；**混响默认关闭**，6 个预设均不启用混响；Galactic 仅为混响拓扑参考，未移植上游代码；真机听感待验证。
+- 非商用 `libech_dsp.so` 已从 main 彻底移除：`jniLibs` 与 CMake 中均无该 `.so`，`EchidnaRack.kt` 改为加载 `whale_dsp`（类名仍叫 `EchidnaRack`，仅名存）。限定：**v0.8.0 发布包仍含旧 `.so`**，「彻底移除」以 main / v0.9.0 未发布构建为准，以 v0.9.0 发布资产解包为准。
+
+### 性能调优与音频输出（PR #79）
+- 大核绑核 CpuPin、Android 12+（API 31+）ADPF 性能提示会话、DeviceTierAutoTuner 自动分档已落地（代码级）：特征 / 合成线程绑核、ORT 线程亲和性、播放线程绑大核；设备表现与分档阈值待真机校准。
+- Oboe AAudio 低延迟输出为**实验中（默认关闭）**：需用户显式开启（API ≥ 26、AEC 可用），失败自动回退 AudioTrack；待真机验证。
+- 降噪改写为**互斥三选一**，不是三级叠加：RNNoise（默认轻降噪，已落地）、GTCRN（按需验签下载，模型不随 APK 打包，已落地，待真机验证）、DPDFNet（Debug 实验开关，仅本次进程，落地延迟 **20 ms**，即 2 hops × 480 采样 @48 kHz；Kotlin / ORT 一致性与设备验收未完成）。第 7 炮报告的 40 ms 为旧测量值，以 main 源码 2 hops 为准。
+
+### 音色广场与导入（PR #80）
+- 通用音色广场解析与下载计划代码（`UniversalVoiceCatalog` / `UniversalVoiceImportPlan`）及 `docs/catalog/catalog_v2_apache2.json`（schema v2，6 个纯 Apache-2.0 Nekochu VCTK 角色，Hugging Face + ModelScope 双源镜像）已合入 main；**目前为规划中 / 实验中**：生产代码零调用点，广场 UI 仍走旧 v1 流程，File→Uri 交接与 `.index` 直通（`PthConvert.run` 写死 `indexBin = null`）未验证，端到端下载导入待真机验证。
+- 手机端直接导入原版 `.pth`（单档位高速量化）与角色档案（**最长 10 秒参考音频，最短 2 秒**，非 5–10 秒）为既有已落地功能，口径不变。
+
+### 音量键与工程
+- 三级音量键接力（Root → Shizuku uid=2000 探测 → 无障碍兜底）代码已合入，**Shizuku 通道待真机验证**；Root 音量键已在小米 15 Pro 实机验证可用。main 用 `ShizukuVolumeKeyTransport.kt` + `VolumeKeyUserService.kt`（`ShizukuInputTransport.kt` 文件名在 main 中不存在）。
+- CI 纯 JVM 单测：源码 `@Test` 实数 **868 条**，CI 棘轮下限 **848**（`tools/ci-assert-tests.py` 的 `DEFAULT_MIN_TESTS`）；0.8.0 节的 632 已作废。PR #80 自身与合并后 main 的 verify 运行均为 Status Success（3 个 job 全过），PR #79 合并后 main 的运行亦为 Status Success。
+- 合规门禁**部分落地**：密钥扫描已接入 CI；Release 已启用 R8 混淆，但 R8 keep 断言脚本（`tools/assert-r8-m1-keeps.py`）未接入 CI。
+- 删除「实时耳返开关」宣称：全仓库源码无「耳返」一词、无此开关；本地监听请用「试听」。
+- 体积口径：最新 Release 仍为 v0.8.0，实测 `app-release.apk` **19,723,144 B = 18.81 MiB**（SHA-256 `cfc93d85e6f6d3787c96110e60a776c84b93c067a0e07baa6ca57e95b924ec3c`）；v0.9.0 体积待正式 Release 资产发布后补填。
+
+---
+
 ## [0.8.0] - 2026-12-10
 
 ### 视觉与悬浮工作台（PR #71）
@@ -294,3 +320,4 @@ FLEURS 同段、同一份模型、连跑两次（只切并行开关）：
 - 半块流式（0.32s）实验档：离线验证通过，但真机 RTF≈1.18 超预算 → **已回滚为 0.64s**，
   保留为 Debug 实验开关。
 - 设置页「块长/步进」显示改为读真实配置（原为硬编码，会误导排查）。
+
