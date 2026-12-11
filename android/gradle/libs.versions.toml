@@ -1,0 +1,13 @@
+[versions]
+# Versions verified against the existing AGP/Kotlin/Miuix dependency graph.
+# No toolchain upgrade is performed by this foundation branch.
+material3WindowSizeClass = "1.4.0"
+haze = "1.5.3"
+materialKolor = "2.1.1"
+capsule = "2.1.3"
+
+[libraries]
+material3WindowSizeClass = { module = "androidx.compose.material3:material3-window-size-class", version.ref = "material3WindowSizeClass" }
+haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
+materialKolor = { module = "com.materialkolor:material-kolor", version.ref = "materialKolor" }
+capsule = { module = "io.github.kyant0:capsule", version.ref = "capsule" }

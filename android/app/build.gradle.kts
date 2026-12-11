@@ -153,6 +153,11 @@ android {
 dependencies {
     implementation("io.github.kyant0:backdrop-android:2.0.0")
     implementation("com.google.oboe:oboe:1.9.3")
+    // Stable AndroidX window-size API and v1.0 visual foundation candidates.
+    implementation(libs.material3WindowSizeClass)
+    implementation(libs.haze)
+    implementation(libs.materialKolor)
+    implementation(libs.capsule)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20160810")
 
