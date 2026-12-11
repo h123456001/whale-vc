@@ -1,0 +1,44 @@
+package com.rvc.app.nativeengine
+
+import java.math.BigInteger
+
+/** Best-effort affinity policy for the current worker and ORT's intra-op workers. */
+internal object CpuPin {
+    private const val TASKSET = "/system/bin/taskset"
+    private const val APPLY_TIMEOUT_MS = 250L
+
+    /** Stable CPU mask for taskset; null means no usable CPU IDs were supplied. */
+    fun affinityMask(coreIds: List<Int>): String? {
+        val valid = coreIds.filter { it >= 0 }.distinct()
+        if (valid.isEmpty()) return null
+        val mask = valid.fold(BigInteger.ZERO) { result, id -> result.setBit(id) }
+        return "0x${mask.toString(16)}"
+    }
+
+    /** ORT affinity syntax has one semicolon-separated CPU list per worker (caller excluded). */
+    fun ortThreadAffinities(threadCount: Int, coreIds: List<Int>, startOffset: Int = 0): String? {
+        if (threadCount <= 1 || coreIds.isEmpty()) return null
+        val cpus = coreIds.filter { it >= 0 }.distinct().sorted()
+        if (cpus.isEmpty()) return null
+        val offset = Math.floorMod(startOffset, cpus.size)
+        return (0 until threadCount - 1).joinToString(";") { index ->
+            (cpus[(index + offset) % cpus.size] + 1).toString()
+        }
+    }
+}
+
+/** Platform adapter isolated so the affinity policy remains a plain JVM-testable Kotlin file. */
+internal object AndroidCpuPin {
+    fun pinCurrentThread(coreIds: List<Int>): Boolean = runCatching {
+        val ids = coreIds.filter { it >= 0 }.distinct()
+        if (ids.isEmpty() || !loadLibrary()) return false
+        nativePinThread(android.os.Process.myTid(), ids.toIntArray())
+    }.getOrDefault(false)
+
+    private external fun nativePinThread(threadId: Int, coreIds: IntArray): Boolean
+
+    private fun loadLibrary(): Boolean = runCatching {
+        System.loadLibrary("whale_dsp")
+        true
+    }.getOrDefault(false)
+}

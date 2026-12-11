@@ -11,6 +11,9 @@ import android.os.PerformanceHintManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import com.rvc.app.nativeengine.AdpfHint
+import com.rvc.app.nativeengine.AndroidCpuPin
+import com.rvc.app.nativeengine.CpuTopology
 import com.rvc.app.nativeengine.NativeEngineConfig
 import com.rvc.app.nativeengine.NativeModelStore
 import com.rvc.app.nativeengine.NativeRvcEngine
@@ -46,6 +49,8 @@ object AppAudioPreview {
     private const val PLAY_BLOCK_NANOS = 20_000_000L
 
     @Volatile private var running = false
+    @Volatile var localPlaybackGain: Float = 1.0f
+        private set
     @Volatile var useTripleThreading: Boolean = true
     private var worker: Thread? = null
     private var recorder: AudioRecord? = null
@@ -404,6 +409,7 @@ object AppAudioPreview {
             activeThreading=tripleSession
         }
         running = true
+        localPlaybackGain = 1.0f
         injectWritten = 0L
         engineProduced = 0L
         lastBlockMs = 0L
@@ -412,8 +418,9 @@ object AppAudioPreview {
             var rec: AudioRecord? = null
             var track: AudioTrack? = null
             var nativeEngine: NativeRvcEngine? = null
+            var oboeBridge: OboeAudioBridge? = null
             var rnnRef: java.lang.ref.WeakReference<RNNoiseDenoiser>? = null
-            var adpfSession: PerformanceHintManager.Session? = null
+
             // 【v0.3.7】系统音频后处理器（AGC/NS/AEC）—— 必须在 try 外声明，
             // 因为 finally 里要释放。不释放会导致下次启动 create() 失败。
             var aec: android.media.audiofx.AcousticEchoCanceler? = null
@@ -424,29 +431,6 @@ object AppAudioPreview {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
                 if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     throw SecurityException("缺少麦克风权限，请先允许录音权限")
-                }
-                // 【ADPF 大核调度会话（API 31+，借鉴 mobile-rvc）】
-                // 向 Android PerformanceHintManager 申报音频推理线程与块预算目标，
-                // 防止切后台 / 微信前台时 HyperOS 将推理线程降频到能效小核引起延迟抖动。
-                // 注意：只在真正发生模型推理的块上报耗时，避免 0.1ms 缓冲帧把均值拉低误导降频。
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    runCatching {
-                        val phm = context.getSystemService(PerformanceHintManager::class.java)
-                        val targetNs = when (core.prefs.getString("tier", "standard")) {
-                            "power_save" -> 500_000_000L
-                            "advanced" -> 250_000_000L
-                            else -> 300_000_000L
-                        }
-                        adpfSession = phm?.createHintSession(intArrayOf(Process.myTid()), targetNs)
-                        adpfActive = adpfSession != null
-                        core.logNative(
-                            "[adpf] active=$adpfActive tid=${Process.myTid()} " +
-                                "targetMs=${targetNs / 1_000_000L} preferredRate=${phm?.preferredUpdateRateNanos}"
-                        )
-                    }.onFailure {
-                        adpfActive = false
-                        core.logNative("[adpf] 创建失败（已回退普通调度）: ${it.message}")
-                    }
                 }
                 WhaleVcTileService.requestSync(context)
                 onStatus("正在加载原生 48kHz 角色引擎…")
@@ -681,7 +665,42 @@ object AppAudioPreview {
                     // 部分厂商 ROM 会拒绝创建，不致命 —— 记录后继续
                     core.logNative("[fx] 设置系统音效失败: ${it.message}")
                 }
-                track.play()
+                val oboeRequested = core.prefs.getBoolean(
+                    OboeOutputPolicy.PREFERENCE_KEY,
+                    OboeOutputPolicy.DEFAULT_ENABLED,
+                )
+                if (OboeOutputPolicy.shouldAttempt(
+                        oboeRequested,
+                        Build.VERSION.SDK_INT,
+                        android.media.audiofx.AcousticEchoCanceler.isAvailable(),
+                    )
+                ) {
+                    val candidate = runCatching {
+                        OboeAudioBridge(OUTPUT_RATE, channels = 1, inputEnabled = false)
+                    }.getOrNull()
+                    if (candidate != null) {
+                        val echoControlActive = runCatching {
+                            aec?.enabled = true
+                            aec?.enabled == true
+                        }.getOrDefault(false)
+                        val started = echoControlActive && candidate.isAvailable() && candidate.start()
+                        if (OboeOutputPolicy.shouldUseOboe(
+                                available = candidate.isAvailable(),
+                                started = started,
+                                echoControlActive = echoControlActive,
+                            )
+                        ) {
+                            oboeBridge = candidate
+                            core.logNative("[oboe] opted-in output-only AAudio active; capture remains AudioRecord")
+                            onStatus("Oboe 输出实验已启用；麦克风仍走原 AudioRecord")
+                        } else {
+                            candidate.close()
+                            runCatching { aec?.enabled = speakerLike }
+                            core.logNative("[oboe] startup unavailable or no active AEC; keeping AudioTrack")
+                        }
+                    }
+                }
+                if (oboeBridge == null) track.play()
                 // 【v232 / E4-1】记录采集与播放实际路由到的设备。
                 // 必须在 rec.startRecording() **之后**读 —— 启动前 routedDevice 为 null。
                 // 这是判断"到底用了哪个麦克风 / 是否回灌"的唯一可信证据。
@@ -700,7 +719,7 @@ object AppAudioPreview {
                 // 输入全零熔断与回灌检测也在 capture 子线程中实现；这里不保留 Python 单线程死变量。
                 // M3 production path: native inference on the dedicated SPSC pipeline.
                 runTriplePipeline(
-                    tripleSession, sid, rec, track, capIsFloat, rnn, rack,
+                    tripleSession, sid, rec, track, oboeBridge, capIsFloat, rnn, rack,
                     core, context, onStatus, nativeEngine!!, tier.blockSamples, failed,
                 )
             } catch (t: Throwable) {
@@ -737,10 +756,6 @@ object AppAudioPreview {
                 // ============ 【P0-03】资源释放顺序 ============
                 // 先释放"只属于本线程"的东西（adpf/aec/ns/agc/rnn/rack），
                 // 再碰共享字段 recorder/player —— 并且必须校验代际。
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    runCatching { adpfSession?.close() }
-                }
-                adpfSession = null
                 runCatching { aec?.release() }
                 runCatching { ns?.release() }
                 runCatching { agc?.release() }
@@ -754,6 +769,7 @@ object AppAudioPreview {
                         runCatching { rec?.stop() }; runCatching { rec?.release() }
                         runCatching { rnnRef?.get()?.destroy() }
                         runCatching { EchidnaRack.release() }
+                        runCatching { oboeBridge?.close() }
                     }
                     val playbackClose = sess.playbackHandoff
                     if (playbackClose != null) {
@@ -761,6 +777,7 @@ object AppAudioPreview {
                         else playbackClose.closeByParent()
                     } else {
                         runCatching { track?.pause() }; runCatching { track?.flush() }; runCatching { track?.release() }
+                        runCatching { oboeBridge?.close() }
                     }
                 } else {
                     runCatching { rec?.stop() }
@@ -768,6 +785,7 @@ object AppAudioPreview {
                     runCatching { track?.pause() }
                     runCatching { track?.flush() }
                     runCatching { track?.release() }
+                    runCatching { oboeBridge?.close() }
                 }
                 // 【P0-03】注销本代的句柄登记 —— 否则表会随着启停次数一直长。
                 synchronized(stateLock) {
@@ -839,6 +857,7 @@ object AppAudioPreview {
         sid: Int,
         rec: AudioRecord,
         track: AudioTrack,
+        oboeBridge: OboeAudioBridge?,
         capIsFloat: Boolean,
         rnn: RNNoiseDenoiser?,
         rack: EchidnaRack?,
@@ -854,8 +873,10 @@ object AppAudioPreview {
         val captureClose = DelayedCloseHandoff {
             runCatching { rec.stop() }; runCatching { rec.release() }
             runCatching { rnn?.destroy() }; runCatching { EchidnaRack.release() }
+            runCatching { AudioMixBus.resetDpdf() }
         }
         val playbackClose = DelayedCloseHandoff {
+            runCatching { oboeBridge?.close() }
             runCatching { track.pause() }; runCatching { track.flush() }; runCatching { track.release() }
         }
         val readPolicy = CaptureReadPolicy(
@@ -867,6 +888,7 @@ object AppAudioPreview {
         )
         sess.captureHandoff = captureClose
         sess.playbackHandoff = playbackClose
+        AudioMixBus.resetDpdf()
         val captureBuf = FloatArray(INPUT_BLOCK)
         val inferBuf = FloatArray(INPUT_BLOCK)
         val pcm16 = ShortArray(INPUT_BLOCK)
@@ -875,6 +897,7 @@ object AppAudioPreview {
         val rnnOut = FloatArray(INPUT_BLOCK + 480)
         val rackOut = FloatArray(INPUT_BLOCK + 480)
         val playBuf = FloatArray(PLAY_BLOCK)
+        val localPlaybackBuf = FloatArray(PLAY_BLOCK)
         val STARVE_LIMIT = 250
         val SILENT_LIMIT = 250
         val capture = Thread({
@@ -923,7 +946,8 @@ object AppAudioPreview {
                     if (rms in 0.18..0.45 && zcr > 0.10) echoScore++ else if (echoScore > 0) echoScore--
                     if (!echoWarned && echoScore >= 8) {
                         echoWarned = true
-                        runCatching { track.setVolume(0.25f) }
+                        localPlaybackGain = 0.25f
+                        runCatching { track.setVolume(localPlaybackGain) }
                         core.logNative("[echo] 三线程模式检测到自激，已把本地播放音量降到 25%")
                         onStatus("检测到外放声音被麦克风录回（自激）。已自动降低播放音量。")
                     }
@@ -986,20 +1010,67 @@ object AppAudioPreview {
 
         val playback = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            // This dedicated 20ms callback owner is pinned to the same eligible performance
+            // cluster as the ORT feature/synthesis workers; failure remains best-effort.
+            AndroidCpuPin.pinCurrentThread(CpuTopology.bigCoreIds(CpuTopology.readOnlineCores()))
+            val adpfSession = AdpfHint.createSessionIfSupported(Build.VERSION.SDK_INT) {
+                context.getSystemService(PerformanceHintManager::class.java)?.createHintSession(
+                    intArrayOf(Process.myTid()), AdpfHint.PLAYBACK_TARGET_NANOS,
+                )
+            }
+            adpfActive = adpfSession != null
+            var oboeOutputActive = oboeBridge?.isRunning() == true
+            if (OboeOutputPolicy.shouldStartAudioTrackAtPlaybackStart(
+                    oboeSelected = oboeBridge != null,
+                    oboeRunning = oboeOutputActive,
+                )
+            ) {
+                runCatching { oboeBridge?.stop() }
+                runCatching { oboeBridge?.close() }
+                oboeOutputActive = false
+                track.play()
+            }
             var nextTick = SystemClock.elapsedRealtimeNanos()
             try {
                 while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
-                    // 固定 20ms 一拍：read 在欠载时也会填满 playBuf（10ms 余弦淡出）。
+                    val workStartNs = SystemClock.elapsedRealtimeNanos()
                     sess.output.read(playBuf, 0, playBuf.size)
                     AudioMixBus.mixInPlace(playBuf, playBuf.size, nativeEngine.lagP50Ms)
                     if (!muteLocalPlayback) {
-                        track.write(playBuf, 0, playBuf.size, AudioTrack.WRITE_BLOCKING)
+                        if (oboeOutputActive) {
+                            OboeOutputPolicy.copyWithLocalGain(playBuf, localPlaybackBuf, localPlaybackGain)
+                            val accepted = oboeBridge?.writeOutput(localPlaybackBuf, 0, localPlaybackBuf.size) ?: 0
+                            val stillRunning = oboeBridge?.isRunning() == true
+                            if (OboeOutputPolicy.shouldFallbackToAudioTrack(
+                                    expectedSamples = playBuf.size,
+                                    acceptedSamples = accepted,
+                                    oboeRunning = stillRunning,
+                                )
+                            ) {
+                                // Stop/close Oboe before enabling AudioTrack so the two outputs
+                                // never play the same stream concurrently. Drop this one quantum;
+                                // subsequent quanta use the legacy track without duplication.
+                                runCatching { oboeBridge?.stop() }
+                                runCatching { oboeBridge?.close() }
+                                oboeOutputActive = false
+                                track.play()
+                                core.logNative("[oboe] runtime write/stream failure; switched to AudioTrack")
+                                onStatus("Oboe 输出异常，已自动回退到 AudioTrack")
+                            }
+                        } else {
+                            track.write(playBuf, 0, playBuf.size, AudioTrack.WRITE_BLOCKING)
+                        }
                     }
                     if (VirtualMicEngine.isRunning()) {
                         val w = VirtualMicEngine.writeRvcOutput(playBuf, OUTPUT_RATE, injectGain)
                         if (w > 0) injectWritten += w
                     }
-                    // 静音时 track.write 不阻塞 → 必须自己按 20ms 节拍限速，绝不空转烧核。
+                    AdpfHint.reportActualWorkDuration(
+                        Build.VERSION.SDK_INT,
+                        workStartNs,
+                        SystemClock.elapsedRealtimeNanos(),
+                    ) { duration -> adpfSession?.reportActualWorkDuration(duration) }
+                    // 固定 20ms 一拍；节拍等待不计入实际 work duration。
                     nextTick += PLAY_BLOCK_NANOS
                     val now = SystemClock.elapsedRealtimeNanos()
                     var wait = nextTick - now
@@ -1016,6 +1087,8 @@ object AppAudioPreview {
                     signalTripleFatal(sess, t, onStatus, "播放失败")
                 }
             } finally {
+                runCatching { adpfSession?.close() }
+                adpfActive = false
                 playbackClose.workerFinished()
                 synchronized(stateLock) { liveAudioChildren.remove(Thread.currentThread()) }
             }

@@ -10,9 +10,9 @@ package com.rvc.app.nativeengine
  *  与 core/src/main/kotlin/micmask/core/Protect.kt，45 行），
  * 改动清单（有意为之，逐条说明）：
  *  1. 只移植 submit/emit/record/双执行器/serial/门限/档位/相位累进/ph0 的结构；
- *     不移植 CpuPin 亲和性、PerfHint（ADPF）、声纹门（spk/SpeakerGate）、RvcTuning 测速、
- *     TierBoundary 换档试用、共振峰 PSOLA（post()）、响度跟随、输入/输出 TorchGate 降噪、
- *     RvcBacklog 积压压缩、Rvc27Admit 调度、targetWindow 统计（理由见本文件末尾“不移植清单”）；
+ *     MicMask 的 CpuPin/PerfHint 不直接移植，WhaleVC 采用本地 CpuTopology/CpuPin 与 AppAudioPreview 的 ADPF 接线；
+ *     仍不移植声纹门（spk/SpeakerGate）、RvcTuning 测速、TierBoundary 换档试用、共振峰 PSOLA（post()）、
+ *     响度跟随、输入/输出 TorchGate 降噪、RvcBacklog 积压压缩、Rvc27Admit 调度、targetWindow 统计；
  *  2. 输入泵不在本文件内：AppAudioPreview 的推理线程每 hop 调一次 submitHop()（见 §3.2 接线），
  *     本文件只负责“收到一 hop → 特征 → 合成 → 交 onOutput”；
  *  3. 输出不在本文件内写 AudioTrack：合成出的 PCM 经 onOutput 交给 AppAudioPreview 的 OutputSpscRing，
@@ -289,8 +289,13 @@ class NativeRvcEngine(
     @Volatile private var phAcc = 0f
     @Volatile private var ph0Now = 0f
 
-    private val featExec = Executors.newSingleThreadExecutor { r -> Thread({ boost(); r.run() }, "whale-feat") }
-    private val synExec = Executors.newSingleThreadExecutor { r -> Thread({ boost(); r.run() }, "whale-syn") }
+    @Volatile private var workerCpuIds: List<Int> = emptyList()
+    private val featExec = Executors.newSingleThreadExecutor { r ->
+        Thread({ boost(); AndroidCpuPin.pinCurrentThread(workerCpuIds); r.run() }, "whale-feat")
+    }
+    private val synExec = Executors.newSingleThreadExecutor { r ->
+        Thread({ boost(); AndroidCpuPin.pinCurrentThread(workerCpuIds); r.run() }, "whale-syn")
+    }
     private fun boost() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
             .onFailure { runCatching { Process.setThreadPriority(-10) } }
@@ -360,10 +365,12 @@ class NativeRvcEngine(
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         setIntraOpNumThreads(threads)
         setInterOpNumThreads(1)
-        // Each graph owns a pool. Leave spinning within Run enabled, but release idle workers after it returns.
-        // （MicMask LiveRvc.kt:381-389 的 adaptiveCpu 分支；M3 的引擎永远自适应，故恒加该配置项。
-        //  亲和性配置项 session.intra_op_thread_affinities 不加：WhaleVC 没有 CpuPin，见 §1.13 末尾。）
-        addConfigEntry("session.force_spinning_stop", "1")
+        // Let intra-op workers sleep between Run calls to avoid idle CPU use.
+        // Eligible CPUs also constrain ORT worker pools when the runtime supports this option.
+        addConfigEntry("session.intra_op.allow_spinning", "0")
+        CpuPin.ortThreadAffinities(threads, workerCpuIds, startOffset = if (feature) 0 else 1)?.let {
+            addConfigEntry("session.intra_op_thread_affinities", it)
+        }
     }
 
     /**
@@ -372,25 +379,24 @@ class NativeRvcEngine(
      * 0=自适应时按可用核数查表：≥7→3/4，6→3/3，5→2/3，4→2/2，3→1/2，否则 1/1。
      */
     private fun effThreads() {
-        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        if (config.featThreads != 0 || config.synThreads != 0) {
-            effF = config.featThreads.coerceIn(1, 8)
-            effS = config.synThreads.coerceIn(1, 8)
-            if (effF + effS > cores) Log.w(TAG, "手动并行线程 $effF/$effS 合计超过可用 CPU $cores，建议用同段人声流水线测速比较线程组合")
-            Log.i(TAG, "线程：手动设置 $effF/$effS，照用（不自适应）")
-        } else {
-            val (f, s) = when {
-                cores >= 7 -> FEAT_THREADS to SYN_THREADS
-                cores == 6 -> 3 to 3
-                cores == 5 -> 2 to 3
-                cores == 4 -> 2 to 2
-                cores == 3 -> 1 to 2
-                else -> 1 to 1
-            }
-            effF = f; effS = s
-            Log.i(TAG, "线程自适应：默认 $FEAT_THREADS/$SYN_THREADS，核心 $cores → 特征/合成 $f/$s 并行")
+        val logicalCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val bigCores = CpuTopology.bigCoreIds(CpuTopology.readOnlineCores())
+        val plan = DeviceTierAutoTuner.recommend(
+            logicalCores = logicalCores,
+            bigCoreIds = bigCores,
+            requestedFeatureThreads = config.featThreads,
+            requestedSynthThreads = config.synThreads,
+            requestedSerial = config.serial,
+        )
+        workerCpuIds = plan.bigCoreIds
+        effF = plan.featureThreads
+        effS = plan.synthThreads
+        serial = plan.serial
+        val topologyCount = if (plan.bigCoreIds.isEmpty()) logicalCores else plan.bigCoreIds.size
+        Log.i(TAG, "线程自适应：logical=$logicalCores big=${plan.bigCoreIds} → 特征/合成 $effF/$effS serial=$serial")
+        if ((config.featThreads != 0 || config.synThreads != 0) && plan.totalThreads > topologyCount) {
+            Log.w(TAG, "手动并行线程 $effF/$effS 合计超过可用性能核 $topologyCount，照用手动设置")
         }
-        serial = config.serial
     }
 
     /**

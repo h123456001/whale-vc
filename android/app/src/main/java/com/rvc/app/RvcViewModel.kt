@@ -149,6 +149,87 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     val qnnConsentAccepted: StateFlow<Boolean> = _qnnConsentAccepted.asStateFlow()
 
     // ---- 【OPT-B】流式块长/前瞻（生产 RVCStream 路径） ----
+    // Optional DPDFNet stays session-only and requires an explicit Debug-page action.
+    private val _dpdfStatus = MutableStateFlow("未下载可选 DPDFNet 模型")
+    val dpdfStatus: StateFlow<String> = _dpdfStatus.asStateFlow()
+    private val _dpdfBusy = MutableStateFlow(false)
+    val dpdfBusy: StateFlow<Boolean> = _dpdfBusy.asStateFlow()
+    private val _dpdfEnabled = MutableStateFlow(AudioMixBus.isDpdfActive())
+    val dpdfEnabled: StateFlow<Boolean> = _dpdfEnabled.asStateFlow()
+
+    fun refreshDpdfStatus() {
+        if (!BuildConfig.DEBUG || _dpdfBusy.value) return
+        _dpdfBusy.value = true
+        viewModelScope.launch {
+            try {
+                val verified = withContext(Dispatchers.IO) {
+                    com.rvc.app.nativeengine.DpdfAssets.isVerified(
+                        com.rvc.app.nativeengine.DpdfAssets.target(core.filesDir),
+                    )
+                }
+                _dpdfEnabled.value = AudioMixBus.isDpdfActive()
+                _dpdfStatus.value = when {
+                    _dpdfEnabled.value -> "DPDFNet 已启用（仅本次进程；与 GTCRN / RNNoise 互斥）"
+                    verified -> "模型已通过 SHA-256 校验；需手动启用"
+                    else -> "模型未下载或校验失败（可选下载 10,596,848 字节）"
+                }
+            } finally {
+                _dpdfBusy.value = false
+            }
+        }
+    }
+
+    fun prepareAndEnableDpdf() = changeDpdfExperiment(enable = true)
+    fun disableDpdfExperiment() = changeDpdfExperiment(enable = false)
+
+    private fun changeDpdfExperiment(enable: Boolean) {
+        if (!BuildConfig.DEBUG || _dpdfBusy.value) return
+        if (!com.rvc.app.nativeengine.DpdfExperimentPolicy.canChangeModel(AppAudioPreview.isRunning())) {
+            _dpdfStatus.value = "请先停止试听，再切换降噪模型"
+            return
+        }
+        _dpdfBusy.value = true
+        _dpdfStatus.value = if (enable) "正在准备可选 DPDFNet 模型…" else "正在关闭 DPDFNet…"
+        viewModelScope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val lease = PreviewSession.acquireDiagLease()
+                            ?: error("试听或诊断仍占用音频资源，请稍后重试")
+                        lease.use {
+                            check(com.rvc.app.nativeengine.DpdfExperimentPolicy.canChangeModel(AppAudioPreview.isRunning())) {
+                                "试听正在启动，请先停止试听"
+                            }
+                            if (enable) {
+                                val model = com.rvc.app.nativeengine.DpdfAssets.download(core.filesDir) { done, total ->
+                                    val percent = total?.takeIf { it > 0L }?.let { (done * 100L / it).coerceIn(0L, 100L) }
+                                    _dpdfStatus.value = "下载 DPDFNet · ${percent?.let { "$it%" } ?: "$done 字节"}"
+                                } ?: error("模型下载或 SHA-256 校验失败")
+                                check(com.rvc.app.nativeengine.DpdfExperimentPolicy.canEnable(
+                                    AppAudioPreview.isRunning(),
+                                    com.rvc.app.nativeengine.DpdfAssets.isVerified(model),
+                                )) { "试听已启动或模型验签失败" }
+                                AudioMixBus.enableDpdf(model)
+                            } else {
+                                AudioMixBus.disableDpdf()
+                            }
+                        }
+                    }
+                }
+                _dpdfEnabled.value = AudioMixBus.isDpdfActive()
+                _dpdfStatus.value = outcome.fold(
+                    onSuccess = {
+                        if (_dpdfEnabled.value) "DPDFNet 已启用；下一次试听使用（仅本次进程）"
+                        else "DPDFNet 已关闭；下一次试听恢复原降噪路径"
+                    },
+                    onFailure = { "操作失败：${it.message ?: it.javaClass.simpleName}" },
+                )
+            } finally {
+                _dpdfBusy.value = false
+            }
+        }
+    }
+
     val streamBSetting: Int get() = core.prefs.getInt("stream_b", 37)
     val streamFutureSetting: Int get() = core.prefs.getInt("stream_future", 12)
 
@@ -185,10 +266,35 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             else -> when (prefs.getString("block_sec", null)) {
                 "0.32" -> "advanced"
                 "0.64" -> "standard"
-                else -> "standard"
+                else -> {
+                    // First-run only: use core topology, RAM and a quiet arithmetic baseline.
+                    // Once persisted, the auto result is not recomputed over user changes.
+                    val topology = com.rvc.app.nativeengine.CpuTopology.bigCoreIds(
+                        com.rvc.app.nativeengine.CpuTopology.readOnlineCores(),
+                    )
+                    val logical = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+                    val bigCount = if (topology.isEmpty()) logical else topology.size
+                    val memory = android.app.ActivityManager.MemoryInfo()
+                    runCatching {
+                        getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
+                            ?.getMemoryInfo(memory)
+                    }
+                    val ramMb = memory.totalMem / (1024L * 1024L)
+                    val profile = com.rvc.app.nativeengine.DeviceTierAutoTuner.recommendProfile(
+                        bigCount,
+                        ramMb,
+                        com.rvc.app.nativeengine.DeviceTierAutoTuner.measureSilentBaselineNanos(),
+                    )
+                    when (profile) {
+                        com.rvc.app.nativeengine.DeviceTierAutoTuner.Profile.FLAGSHIP -> "advanced"
+                        com.rvc.app.nativeengine.DeviceTierAutoTuner.Profile.MID -> "standard"
+                        com.rvc.app.nativeengine.DeviceTierAutoTuner.Profile.LOW_2BIG,
+                        com.rvc.app.nativeengine.DeviceTierAutoTuner.Profile.LOW_1BIG -> "power_save"
+                    }
+                }
             }
         }
-        prefs.edit().putString("tier", tier).remove("block_sec").apply()
+        prefs.edit().putString("tier", tier).putBoolean("tier_auto_initialized", true).remove("block_sec").apply()
         if (prefs.getString("splice_mode", null) !in setOf("FIXED_FADE", "SOLA")) {
             prefs.edit().putString("splice_mode", "FIXED_FADE").apply()
         }

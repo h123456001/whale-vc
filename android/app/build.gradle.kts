@@ -55,13 +55,19 @@ android {
         applicationId = "com.whalevc.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 256
-        versionName = "0.8.0"
+        versionCode = 257
+        versionName = "0.9.0"
         buildConfigField("String", "GIT_BUILD_METADATA", "\"$gitBuildMetadata\"")
         buildConfigField("boolean", "DESIGN_BUILD", "false")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+        externalNativeBuild {
+            cmake {
+                abiFilters += listOf("arm64-v8a")
+                arguments += listOf("-DANDROID_STL=c++_shared")
+            }
         }
     }
 
@@ -133,11 +139,20 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        prefab = true
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 }
 
 dependencies {
     implementation("io.github.kyant0:backdrop-android:2.0.0")
+    implementation("com.google.oboe:oboe:1.9.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20160810")
 

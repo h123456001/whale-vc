@@ -1,6 +1,7 @@
 package com.rvc.app
 
 import java.io.File
+import java.nio.file.Files
 
 /** Filesystem path validation for untrusted model manifests and ZIP entry names. */
 internal object ArchivePathSafety {
@@ -47,19 +48,28 @@ internal object ArchivePathSafety {
     }
 
     fun isContainedDirectory(root: File, directory: File): Boolean = runCatching {
-        val canonicalRoot = root.canonicalFile
-        val canonicalDirectory = directory.canonicalFile
-        canonicalDirectory.isDirectory && canonicalDirectory.path.startsWith(canonicalRoot.path + File.separator)
+        val realRoot = root.toPath().toRealPath()
+        val realDirectory = directory.toPath().toRealPath()
+        Files.isDirectory(realDirectory) && realDirectory.startsWith(realRoot) && realDirectory != realRoot
     }.getOrDefault(false)
 
-    /** Resolve an untrusted ZIP/manifest path and ensure it remains beneath root. */
+    /** Resolve an untrusted ZIP/manifest path and ensure no existing symlink escapes root. */
     fun resolveContained(root: File, relativePath: String): File {
         validateRelativePath(relativePath)
-        val canonicalRoot = root.canonicalFile
-        val target = File(canonicalRoot, relativePath).canonicalFile
-        require(target.path.startsWith(canonicalRoot.path + File.separator)) {
+        val rootPath = root.toPath().toRealPath()
+        var candidate = rootPath
+        for (part in relativePath.split('/')) {
+            candidate = candidate.resolve(part)
+            if (Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                val real = candidate.toRealPath()
+                require(real.startsWith(rootPath)) { "归档路径超出目标目录" }
+                candidate = real
+            }
+        }
+        val normalized = candidate.normalize()
+        require(normalized.startsWith(rootPath) && normalized != rootPath) {
             "归档路径超出目标目录"
         }
-        return target
+        return normalized.toFile()
     }
 }
