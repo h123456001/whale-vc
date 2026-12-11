@@ -7,6 +7,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CpuTopologyAutoTunerNativeFeatureTest {
+    @Test fun ortAffinityUsesOneBasedCpuIds() {
+        assertEquals("1;2;3", CpuPin.ortThreadAffinities(4, listOf(0, 1, 2, 3)))
+    }
+
+    @Test fun ortAffinityCanRotateWorkersAcrossCoreList() {
+        assertEquals("2;3", CpuPin.ortThreadAffinities(3, listOf(0, 1, 2, 3), startOffset = 1))
+    }
+
+    @Test fun linuxAffinityMaskRemainsZeroBased() {
+        assertEquals("0xd", CpuPin.affinityMask(listOf(0, 2, 3)))
+    }
+
     @Test fun sm8750TopologyKeepsBothOryonPerformanceClasses() {
         val cores = listOf(CpuCore(0, 4_320_000L), CpuCore(1, 4_320_000L)) +
             (2..7).map { CpuCore(it, 3_530_000L) }

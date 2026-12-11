@@ -16,11 +16,14 @@ internal object CpuPin {
     }
 
     /** ORT affinity syntax has one semicolon-separated CPU list per worker (caller excluded). */
-    fun ortThreadAffinities(threadCount: Int, coreIds: List<Int>): String? {
+    fun ortThreadAffinities(threadCount: Int, coreIds: List<Int>, startOffset: Int = 0): String? {
         if (threadCount <= 1 || coreIds.isEmpty()) return null
         val cpus = coreIds.filter { it >= 0 }.distinct().sorted()
         if (cpus.isEmpty()) return null
-        return (0 until threadCount - 1).joinToString(";") { index -> cpus[index % cpus.size].toString() }
+        val offset = Math.floorMod(startOffset, cpus.size)
+        return (0 until threadCount - 1).joinToString(";") { index ->
+            (cpus[(index + offset) % cpus.size] + 1).toString()
+        }
     }
 }
 

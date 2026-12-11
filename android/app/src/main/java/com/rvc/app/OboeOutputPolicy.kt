@@ -14,4 +14,12 @@ internal object OboeOutputPolicy {
 
     fun shouldFallbackToAudioTrack(expectedSamples: Int, acceptedSamples: Int, oboeRunning: Boolean): Boolean =
         expectedSamples <= 0 || acceptedSamples != expectedSamples || !oboeRunning
+
+    fun shouldStartAudioTrackAtPlaybackStart(oboeSelected: Boolean, oboeRunning: Boolean): Boolean =
+        oboeSelected && !oboeRunning
+
+    fun copyWithLocalGain(input: FloatArray, output: FloatArray, gain: Float, count: Int = input.size) {
+        require(count in 0..input.size && count <= output.size)
+        for (i in 0 until count) output[i] = input[i] * gain
+    }
 }

@@ -368,7 +368,7 @@ class NativeRvcEngine(
         // Let intra-op workers sleep between Run calls to avoid idle CPU use.
         // Eligible CPUs also constrain ORT worker pools when the runtime supports this option.
         addConfigEntry("session.intra_op.allow_spinning", "0")
-        CpuPin.ortThreadAffinities(threads, workerCpuIds)?.let {
+        CpuPin.ortThreadAffinities(threads, workerCpuIds, startOffset = if (feature) 0 else 1)?.let {
             addConfigEntry("session.intra_op_thread_affinities", it)
         }
     }

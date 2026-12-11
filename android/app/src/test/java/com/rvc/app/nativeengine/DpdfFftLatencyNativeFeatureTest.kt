@@ -130,6 +130,31 @@ class DpdfFftLatencyNativeFeatureTest {
         assertArrayEquals(floatArrayOf(0f, 0f), after, 0f)
     }
 
+    @Test fun denoiserTailDrainRetainsOneSampleStreamAcrossSegmentedFlushes() {
+        val delay = DpdfDelayLine(delaySamples = 960, capacity = 4096)
+        delay.dequeue() // the single output sample returned by process48k(FloatArray(1)).
+        val drainer = DpdfTailDrain(delay)
+        var prepared = 0
+        var reset = 0
+        val prepareTail = {
+            prepared++
+            repeat(480) { delay.enqueue((it + 1).toFloat()) }
+        }
+        val first = FloatArray(960)
+        assertEquals(960, drainer.drain(first, prepareTail) { reset++ })
+        assertEquals(479, delay.queuedSamples())
+        assertEquals(1, prepared)
+        assertEquals(0, reset)
+        assertEquals(1f, first.last(), 0f)
+
+        val second = FloatArray(960)
+        assertEquals(479, drainer.drain(second, prepareTail) { reset++ })
+        assertEquals(0, delay.queuedSamples())
+        assertEquals(1, prepared)
+        assertEquals(1, reset)
+        assertArrayEquals(FloatArray(479) { (it + 2).toFloat() }, second.copyOfRange(0, 479), 0f)
+    }
+
     @Test fun delayLineFlushEmitsQueuedTailInOrder() {
         val line = DpdfDelayLine(3, 16)
         val emitted = FloatArray(2)

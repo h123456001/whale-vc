@@ -41,6 +41,7 @@ class DpdfDenoiser(model: File) : AutoCloseable {
     // The production capture API must return one sample per input sample. A full
     // model window of pre-roll covers the first causal inference for arbitrary chunking.
     private val delay = DpdfDelayLine(LATENCY_SAMPLES, DELAY_CAPACITY)
+    private val tailDrain = DpdfTailDrain(delay)
     private var hopFill = 0
     private var totalInput = 0L
     private var failed = false
@@ -152,17 +153,19 @@ class DpdfDenoiser(model: File) : AutoCloseable {
             return 0
         }
         return try {
-            var tailFrameProcessed = false
-            if (hopFill > 0) {
-                java.util.Arrays.fill(hop, hopFill, hop.size, 0f)
-                tailFrameProcessed = processHop(hop)
-                hopFill = 0
-            }
-            if (!tailFrameProcessed && framer.padToNextFrame()) processCurrentFrame()
-            val drained = minOf(delay.queuedSamples(), output.size)
-            repeat(drained) { output[it] = delay.dequeue() }
-            resetState()
-            drained
+            tailDrain.drain(
+                output = output,
+                prepareTail = {
+                    var tailFrameProcessed = false
+                    if (hopFill > 0) {
+                        java.util.Arrays.fill(hop, hopFill, hop.size, 0f)
+                        tailFrameProcessed = processHop(hop)
+                        hopFill = 0
+                    }
+                    if (!tailFrameProcessed && framer.padToNextFrame()) processCurrentFrame()
+                },
+                resetAfterDrain = { resetState() },
+            )
         } catch (_: Throwable) {
             failed = true
             resetState()
@@ -244,6 +247,7 @@ class DpdfDenoiser(model: File) : AutoCloseable {
         initialState.copyInto(state)
         java.util.Arrays.fill(nextState, 0f)
         delay.reset()
+        tailDrain.reset()
         hopFill = 0
         totalInput = 0L
     }
@@ -289,6 +293,12 @@ internal class DpdfDelayLine(private val delaySamples: Int, capacity: Int) {
 
     fun queuedSamples(): Int = size
 
+    fun drainTo(output: FloatArray): Int {
+        val count = minOf(size, output.size)
+        repeat(count) { output[it] = dequeue() }
+        return count
+    }
+
     fun dequeue(): Float {
         check(size > 0) { "DPDF delay line underflow" }
         val value = ring[readIndex]
@@ -319,6 +329,28 @@ internal class DpdfDelayLine(private val delaySamples: Int, capacity: Int) {
         writeIndex = 0
         size = 0
         repeat(delaySamples) { enqueue(0f) }
+    }
+}
+
+/** Prepares the model tail once, then drains it over as many caller buffers as needed. */
+internal class DpdfTailDrain(private val delay: DpdfDelayLine) {
+    private var tailPrepared = false
+
+    fun drain(output: FloatArray, prepareTail: () -> Unit, resetAfterDrain: () -> Unit): Int {
+        if (!tailPrepared) {
+            prepareTail()
+            tailPrepared = true
+        }
+        val drained = delay.drainTo(output)
+        if (delay.queuedSamples() == 0) {
+            tailPrepared = false
+            resetAfterDrain()
+        }
+        return drained
+    }
+
+    fun reset() {
+        tailPrepared = false
     }
 }
 

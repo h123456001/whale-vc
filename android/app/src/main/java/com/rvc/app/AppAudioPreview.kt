@@ -49,6 +49,8 @@ object AppAudioPreview {
     private const val PLAY_BLOCK_NANOS = 20_000_000L
 
     @Volatile private var running = false
+    @Volatile var localPlaybackGain: Float = 1.0f
+        private set
     @Volatile var useTripleThreading: Boolean = true
     private var worker: Thread? = null
     private var recorder: AudioRecord? = null
@@ -407,6 +409,7 @@ object AppAudioPreview {
             activeThreading=tripleSession
         }
         running = true
+        localPlaybackGain = 1.0f
         injectWritten = 0L
         engineProduced = 0L
         lastBlockMs = 0L
@@ -894,6 +897,7 @@ object AppAudioPreview {
         val rnnOut = FloatArray(INPUT_BLOCK + 480)
         val rackOut = FloatArray(INPUT_BLOCK + 480)
         val playBuf = FloatArray(PLAY_BLOCK)
+        val localPlaybackBuf = FloatArray(PLAY_BLOCK)
         val STARVE_LIMIT = 250
         val SILENT_LIMIT = 250
         val capture = Thread({
@@ -942,7 +946,8 @@ object AppAudioPreview {
                     if (rms in 0.18..0.45 && zcr > 0.10) echoScore++ else if (echoScore > 0) echoScore--
                     if (!echoWarned && echoScore >= 8) {
                         echoWarned = true
-                        runCatching { track.setVolume(0.25f) }
+                        localPlaybackGain = 0.25f
+                        runCatching { track.setVolume(localPlaybackGain) }
                         core.logNative("[echo] 三线程模式检测到自激，已把本地播放音量降到 25%")
                         onStatus("检测到外放声音被麦克风录回（自激）。已自动降低播放音量。")
                     }
@@ -1015,6 +1020,16 @@ object AppAudioPreview {
             }
             adpfActive = adpfSession != null
             var oboeOutputActive = oboeBridge?.isRunning() == true
+            if (OboeOutputPolicy.shouldStartAudioTrackAtPlaybackStart(
+                    oboeSelected = oboeBridge != null,
+                    oboeRunning = oboeOutputActive,
+                )
+            ) {
+                runCatching { oboeBridge?.stop() }
+                runCatching { oboeBridge?.close() }
+                oboeOutputActive = false
+                track.play()
+            }
             var nextTick = SystemClock.elapsedRealtimeNanos()
             try {
                 while (!sess.stopping && PreviewSession.isOwner(sid) && !PreviewSession.isStopped(sid)) {
@@ -1023,7 +1038,8 @@ object AppAudioPreview {
                     AudioMixBus.mixInPlace(playBuf, playBuf.size, nativeEngine.lagP50Ms)
                     if (!muteLocalPlayback) {
                         if (oboeOutputActive) {
-                            val accepted = oboeBridge?.writeOutput(playBuf, 0, playBuf.size) ?: 0
+                            OboeOutputPolicy.copyWithLocalGain(playBuf, localPlaybackBuf, localPlaybackGain)
+                            val accepted = oboeBridge?.writeOutput(localPlaybackBuf, 0, localPlaybackBuf.size) ?: 0
                             val stillRunning = oboeBridge?.isRunning() == true
                             if (OboeOutputPolicy.shouldFallbackToAudioTrack(
                                     expectedSamples = playBuf.size,
