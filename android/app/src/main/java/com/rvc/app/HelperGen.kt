@@ -205,15 +205,20 @@ enum class StartOutcome {
     SUPPRESSED,
 }
 
-/**
- * 注入建立请求的序号闸门（ViewModel 侧使用）。
- *
- * 为什么需要：`openInjectAsync` 会被连续调用（用户连点 / 切 target 热重建 /
- * 看门狗重启）。旧实现在回调里无条件下写 UI 状态，于是被取代的旧请求若晚一步
- * 回调，会把新请求的"正在建立"覆盖成"创建失败"——用户看到失败，实际正在成功。
- *
- * 用法：发起时 `val t = next()`，回调时 `if (!isLatest(t)) return`。
- */
+/** Serialize backend-start requests with release() before worker threads acquire an owner. */
+class HelperStartRequestGate {
+    private val seq = AtomicInteger(0)
+
+    /** Reserve the newest backend-start request before its worker thread is scheduled. */
+    fun reserve(): Int = seq.incrementAndGet()
+
+    /** A stop invalidates every start that has not acquired the lifecycle owner yet. */
+    fun invalidateAll(): Int = seq.incrementAndGet()
+
+    fun isCurrent(request: Int): Boolean = request != 0 && request == seq.get()
+}
+
+/** Request sequence used by the ViewModel to ignore stale async callbacks. */
 class RequestSeq {
     private val seq = AtomicInteger(0)
 

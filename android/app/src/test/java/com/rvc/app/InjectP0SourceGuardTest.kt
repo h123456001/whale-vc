@@ -51,12 +51,15 @@ class InjectP0SourceGuardTest {
         assertTrue(ui.contains("clickable(enabled = !injectOpening)"))
     }
 
-    @Test fun rootHelperLifecycleLockRunsInsideBackgroundThread() {
+    @Test fun rootHelperPendingStartIsInvalidatedBeforeLifecycleOwnerAcquisition() {
         val src = source("com/rvc/app/VirtualMicEngine.kt")
         val body = src.substringAfter("fun startHelper(").substringBefore("/** Shizuku shell 注入入口")
         val thread = body.indexOf("Thread({")
-        val lock = body.indexOf("synchronized(lifecycleCleanupLock)")
-        assertTrue(thread >= 0 && lock > thread)
+        val reserved = body.indexOf("helperStartRequests.reserve()")
+        val worker = body.substringAfter("Thread({")
+        assertTrue(reserved >= 0 && thread > reserved)
+        assertTrue(worker.contains("synchronized(lifecycleCleanupLock)"))
+        assertTrue(worker.indexOf("helperStartRequests.isCurrent(startRequest)") < worker.indexOf("life.beginAfterCleanup"))
     }
 
     @Test fun shizukuStartThreadCatchesThrowableAndCompletesFailureCallback() {

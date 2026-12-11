@@ -2,15 +2,15 @@
 
 - 日期：2026-12-11（Asia/Taipei）
 - 仓库：`E:/WhaleVC/repo`；Gradle 根：`E:/WhaleVC/repo/android`
-- 分支：`feat/v090-one-tap-voice-earback`
-- 基线：最新上游 `main` 经 GitHub API 与 `git fetch origin main` 均确认为 `e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`。
+- 功能分支（PR #82）：`feat/v090-one-tap-voice-earback`；停止竞态后续修复分支：`fix/v090-helper-start-release-race`。
+- 原功能基线：`e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`；后续修复基于已包含 PR #82 的最新 `main`：`c85807b4b8860c7a457cb3a66dd55320f8eb4a71`。
 - 本地提交：`fd383fa`（功能：一键变声与耳返监听）；`e549164`（合规：收紧音色许可并补来源署名）。
-- PR：[#82](https://github.com/weijievpl/whale-vc/pull/82)，base `main`，head repo `h123456001/whale-vc`，分支 `feat/v090-one-tap-voice-earback`。
+- PR：[#82](https://github.com/weijievpl/whale-vc/pull/82)，base `main`，head repo `h123456001/whale-vc`，分支 `feat/v090-one-tap-voice-earback`；已于 2026-12-11 合并，merge commit `53fdb4e2853e35b511af5426e47cef6b38adcefd`。
 
 ## 改动与验收口径
 
 - 主开关先启动本机音频；引擎就绪后按 Shizuku/Root 授权和模式自动尝试注入。Shizuku 不可用但检测到 Root 时切换到 Root；注入失败保留本机试听。
-- 启动/停止操作跟踪在途协程。停止会取消并等待待启动及自动注入/Root 切换任务结束，再释放注入和本机音频；重复开通请求不会重复创建注入。
+- 启动/停止操作跟踪在途协程。停止会取消并等待待启动及自动注入/Root 切换任务；Root/Shizuku worker 在共享生命周期锁下取得 owner 前检查启动令牌，`release()` 同锁失效待启动令牌，再释放注入和本机音频。重复开通请求不会重复创建注入。
 - 总线首页和灵动岛显示“🎧 耳返监听：开/关”。设置持久化到 `rvc_prefs/earback_enabled`；关闭耳返只静音本机播放。
 - 新配置默认启用六类录音源（含 MIC）。已保存的 `vm_inject_targets` 优先于新默认值读取。
 - Shizuku Binder UID 按事务局部传递；App 注册 UID 保持稳定。AudioPolicy 自动排除只排除注册 App UID，保留 shell UID 自检读取路径。
@@ -19,14 +19,14 @@
 
 ## 本地实测
 
-- `:app:testProdDebugUnitTest :app:assembleProdDebug :app:assembleProdRelease`：`BUILD SUCCESSFUL`，2m23s，102 actionable tasks（23 executed、79 up-to-date）。
+- `:app:testProdDebugUnitTest :app:assembleProdDebug :app:assembleProdRelease`（含 HelperStartRequestGate 停止竞态修复）：`BUILD SUCCESSFUL`，2m57s，102 actionable tasks（22 executed、80 up-to-date）。
 - `python tools/ci-assert-tests.py`：JUnit `872` tests，0 failures、0 errors、0 skipped（94 个 XML 文件）；源码 `@Test=872`，下限 872，通过。
 - `python tools/test-ci-assert-tests.py`：15/15 通过，覆盖正例与 XML 损坏、跳过、失败、错误、数量差异等负控。
-- ProdDebug APK：`58,088,488` bytes，SHA-256 `a24ebc91a40cf021ca8926d268e25f186e8b10f275e55c9b5fe7e0b68780d96d`。
-- Unsigned ProdRelease APK：`19,783,219` bytes，SHA-256 `3a3e6f259d594828977789ec3de920d916fd6a2dec05a4f532dc9d540611e6d8`。
+- ProdDebug APK：`58,089,824` bytes，SHA-256 `f1cce3e1f8a46abfb7327b7b9fa69a744902cd61afbaf8dfe5e63e5a7d58eb59`。
+- Unsigned ProdRelease APK：`19,783,995` bytes，SHA-256 `9e88054ade495086f1ff06167952e6f82da79f546828ec62448457bb9833ff67`。
 - 两包各含 23 个 `.so`，包含 `lib/arm64-v8a/libwhale_dsp.so`；未发现 `libech_dsp.so` 或 `.onnx`。
 - `git diff --check` 通过。新分支新增 4 个 JVM 测试方法，测试门槛从基线 868 上调到 872。
-- Release 构建有 R8/Kotlin metadata 兼容警告，未阻断构建。真机双界面/注入验证未完成；PR #82 的 Actions 曾启动，最终状态以 PR checks 页面为准。
+- Release 构建有 R8/Kotlin metadata 兼容警告，未阻断构建。PR #82 的 Actions run `48759160856`（旧 head `c81bb8a`）三项关键检查通过、CodeRabbit 跳过；PR 已合并。真机双界面/注入验证未完成。
 
 ## 未验证边界
 

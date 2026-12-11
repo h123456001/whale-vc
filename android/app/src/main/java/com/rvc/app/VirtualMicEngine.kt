@@ -222,6 +222,7 @@ object VirtualMicEngine {
      * 十几秒的 su 清场永远在锁外执行。
      */
     private val life = HelperGen()
+    private val helperStartRequests = HelperStartRequestGate()
     /** Serializes owner claims against detached cleanup so a new start cannot race an older release. */
     private val lifecycleCleanupLock = Any()
 
@@ -472,29 +473,34 @@ object VirtualMicEngine {
         //   ①之后 ownerGen 已经是 0，并发的 release() 读到 0 直接 no-op（见 release 实现），
         //   根本不会把目标指到我们即将创建的新代际上。真正会误杀新代际的是
         //   「先领号再 cleanup」——那才是旧代码的写法。
+        val startRequest = synchronized(lifecycleCleanupLock) { helperStartRequests.reserve() }
         Thread({
             RvcDiagnostics.record("VirtualMicEngine.startHelper targets=${targets.size}")
             cachedAppCtx = ctx.applicationContext
             val startSession = runCatching {
                 synchronized(lifecycleCleanupLock) {
-                    val g = life.beginAfterCleanup { stale ->
-                        val staleSink = currentSink
-                        val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
-                        if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
-                        cleanupDetached(stale, reason = "startHelper 前置清场", expectedBinder = staleBinder)
-                    }
-                    synchronized(this) {
-                        if (life.isOwner(g)) {
-                            cachedAppCtx = ctx.applicationContext
-                            lastError = null
-                            diagDir = ctx.filesDir?.absolutePath
-                            currentMode = InjectMode.ROOT
-                            currentSink = null
-                            currentGen = g
-                            RvcResampler.reset()
+                    if (!helperStartRequests.isCurrent(startRequest)) {
+                        null
+                    } else {
+                        val g = life.beginAfterCleanup { stale ->
+                            val staleSink = currentSink
+                            val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
+                            if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
+                            cleanupDetached(stale, reason = "startHelper 前置清场", expectedBinder = staleBinder)
                         }
+                        synchronized(this) {
+                            if (life.isOwner(g)) {
+                                cachedAppCtx = ctx.applicationContext
+                                lastError = null
+                                diagDir = ctx.filesDir?.absolutePath
+                                currentMode = InjectMode.ROOT
+                                currentSink = null
+                                currentGen = g
+                                RvcResampler.reset()
+                            }
+                        }
+                        g to life.newTicket(g)
                     }
-                    g to life.newTicket(g)
                 }
             }.getOrElse { t ->
                 val error = t.message ?: t.javaClass.simpleName
@@ -502,8 +508,12 @@ object VirtualMicEngine {
                 runCatching { onState(false, error, false) }
                 return@Thread
             }
-            val gen = startSession.first
-            val ticket = startSession.second
+            val session = startSession ?: run {
+                onState(false, ERR_SUPERSEDED, true)
+                return@Thread
+            }
+            val gen = session.first
+            val ticket = session.second
             var ok = false
             var err: String? = null
             // 取消 = 本请求被更新的请求（或 release）取代，既不是成功也不是失败。
@@ -912,28 +922,38 @@ object VirtualMicEngine {
     ) {
         val appCtx = ctx.applicationContext
         cachedAppCtx = appCtx
+        val startRequest = synchronized(lifecycleCleanupLock) { helperStartRequests.reserve() }
         Thread({
             var gen = 0
             try {
             gen = synchronized(lifecycleCleanupLock) {
-                val g = life.beginAfterCleanup { stale ->
-                    val staleSink = currentSink
-                    val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
-                    if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
-                    cleanupDetached(stale, "startShizuku 前置清场", expectedBinder = staleBinder)
-                }
-                synchronized(this) {
-                    if (life.isOwner(g)) {
-                        currentSink = null
-                        currentGen = g
-                        currentMode = InjectMode.SHIZUKU
-                        registered = false
-                        lastError = null
-                        RvcResampler.reset()
+                if (!helperStartRequests.isCurrent(startRequest)) {
+                    0
+                } else {
+                    val g = life.beginAfterCleanup { stale ->
+                        val staleSink = currentSink
+                        val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
+                        if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
+                        cleanupDetached(stale, "startShizuku 前置清场", expectedBinder = staleBinder)
                     }
+                    synchronized(this) {
+                        if (life.isOwner(g)) {
+                            currentSink = null
+                            currentGen = g
+                            currentMode = InjectMode.SHIZUKU
+                            registered = false
+                            lastError = null
+                            RvcResampler.reset()
+                        }
+                    }
+                    g
                 }
-                g
             }
+            if (gen == 0) {
+                onState(false, ERR_SUPERSEDED, true)
+                return@Thread
+            }
+
             val gateErr = WhaleShizukuLauncher.gateBlockedReason(appCtx)
             if (gateErr != null) {
                 if (!cleanupHelper(gen, "Shizuku 记忆门拒绝")) {
@@ -1187,6 +1207,7 @@ object VirtualMicEngine {
         // 读 ownerGen —— 中间那段窗口里新会话可能刚 beginSession()，于是第二次读到的
         // 是**新代际**，release 就会把刚起来的新 helper 杀掉。合并成一次读即消除该窗口。
         val g = synchronized(lifecycleCleanupLock) {
+            helperStartRequests.invalidateAll()
             val cur = synchronized(this) {
                 val owner = life.currentOwner
                 if (owner == 0) {

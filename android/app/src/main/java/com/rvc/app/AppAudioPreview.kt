@@ -584,7 +584,7 @@ object AppAudioPreview {
                     }
                 }
                 val rnnOut = FloatArray(INPUT_BLOCK + 480)
-                // 效果机架（Echidna DSP）：开启时建引擎，麦克风先过机架再进 RVC
+                // WhaleVC 自研 DSP 机架：开启时建引擎，麦克风先过机架再进 RVC
                 val rackJson = core.rackJsonSafe()
                 var rack: EchidnaRack? = null
                 if (rackJson != null && EchidnaRack.load()) {
