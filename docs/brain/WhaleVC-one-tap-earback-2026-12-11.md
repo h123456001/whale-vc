@@ -5,7 +5,7 @@
 - 分支：`feat/v090-one-tap-voice-earback`
 - 基线：最新上游 `main` 经 GitHub API 与 `git fetch origin main` 均确认为 `e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`。
 - 本地提交：`fd383fa`（功能：一键变声与耳返监听）；`e549164`（合规：收紧音色许可并补来源署名）。
-- PR：尚未创建；仍需推送 fork 分支并创建 PR。
+- PR：[#82](https://github.com/weijievpl/whale-vc/pull/82)，base `main`，head repo `h123456001/whale-vc`，分支 `feat/v090-one-tap-voice-earback`。
 
 ## 改动与验收口径
 
@@ -26,10 +26,10 @@
 - Unsigned ProdRelease APK：`19,783,219` bytes，SHA-256 `3a3e6f259d594828977789ec3de920d916fd6a2dec05a4f532dc9d540611e6d8`。
 - 两包各含 23 个 `.so`，包含 `lib/arm64-v8a/libwhale_dsp.so`；未发现 `libech_dsp.so` 或 `.onnx`。
 - `git diff --check` 通过。新分支新增 4 个 JVM 测试方法，测试门槛从基线 868 上调到 872。
-- ProdRelease 构建输出 R8/Kotlin 元数据兼容警告（当前 R8 版本解析较新 Kotlin metadata）；未阻断打包，未在本任务中处理。
+- Release 构建有 R8/Kotlin metadata 兼容警告，未阻断构建。真机双界面/注入验证未完成；PR #82 的 Actions 曾启动，最终状态以 PR checks 页面为准。
 
 ## 未验证边界
 
 - 未在 Android 真机检查主开关、耳返 UI 同步、实际注入音频、六种录音源和 Shizuku shell 自检读音；当前结果是 JVM/source checks 和 APK 构建证据。
-- PR 尚未创建，因此没有 GitHub Actions 结果；创建后需查看是否触发或等待上游批准。
+- PR 初始 Actions run `48756770862`：密钥扫描、护栏脚本正反自测、单测及双变体构建均通过；报告更新后以 PR checks 页面上的最新 run 为准。
 - Nekochu 模型卡标注 Apache-2.0，并说明训练语料为 CSTR VCTK；VCTK DOI 记录确认 CC-BY-4.0。该声明不构成权利链的法律意见。
