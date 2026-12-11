@@ -1,9 +1,9 @@
 # 鲸变 · WhaleVC
 
 [![English README](https://img.shields.io/badge/README-English-blue.svg)](README_EN.md)
-[![Release: v0.8.0](https://img.shields.io/badge/Release-v0.8.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
+[![Release: v0.9.0](https://img.shields.io/badge/Release-v0.9.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0)
 [![Main: v0.9.0](https://img.shields.io/badge/Main-v0.9.0-brightgreen.svg)](CHANGELOG.md)
-[![APK: 18.81 MiB](https://img.shields.io/badge/APK-18.81%20MiB-blue.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
+[![APK: 18.88 MiB](https://img.shields.io/badge/APK-18.88%20MiB-blue.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform: Android 10+](https://img.shields.io/badge/Platform-Android%2010%2B-green.svg)](https://developer.android.com)
 [![Tests: 872 @Test](https://img.shields.io/badge/Tests-872%20%40Test-green.svg)](tools/ci-assert-tests.py)
@@ -15,8 +15,8 @@
 也能当离线工坊用：选一段音频或视频，整段转换成目标音色，A/B 对比后直接分享。
 
 > **版本说明：**
-> - 当前 main 对应鲸变 **v0.9.0 正式发行候选**，`versionCode=257`、`versionName=0.9.0`；Release 工作流生成的签名包体、SHA-256 与 OTA 数据会在正式资产发布后按实测补入本页。
-> - 本 README 描述 v0.9.0 功能范围，以当前 main（`53fdb4e2853e35b511af5426e47cef6b38adcefd`）为准；标注「待真机验证 / 实验中 / 规划中」的功能仍需对应设备或端到端验证。
+> - 当前最新正式发行版本 **v0.9.0**（2026-12-11），`versionCode=257`。官方 `app-release.apk` 实测 **19,795,483 B = 18.88 MiB**，SHA-256 `1b2dbf8692f1fa0d7a30d48eaa0583fc305dc28224d92b657a0bb2639c036343`；可在 [GitHub Release](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0) 下载，并可通过应用内 OTA 更新。
+> - 本 README 描述 v0.9.0 功能范围，以 main release commit `c85807b4b8860c7a457cb3a66dd55320f8eb4a71` 为准；标注「待真机验证 / 实验中 / 规划中」的功能仍需对应设备或端到端验证。
 
 ---
 
@@ -46,7 +46,7 @@
 
 ## 1 分钟 Quick Start
 
-1. **安装**：从 [Releases](https://github.com/weijievpl/whale-vc/releases/latest) 下载最新正式签名 `app-release.apk`（v0.8.0），或在旧版 App 内「设置 → 检查更新」一键 OTA 升级。首次进入按引导授予麦克风、全部文件访问、后台电池无限制与常驻通知权限。
+1. **安装**：从 [v0.9.0 Release](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0) 下载官方签名 `app-release.apk`，或从旧版 App 内「设置 → 检查更新」一键 OTA 升级。首次进入按引导授予麦克风、全部文件访问、后台电池无限制与常驻通知权限。
 2. **拿基础模型**：在「设置 → 原生引擎」点击下载或本地导入 `HuBERT` 与 `RMVPE` 基础模型（仅在你主动点击时联网）。
 3. **导入音色**：在「模型」页点右上角 **`+ 导入`**，直接选原版 RVC `.pth`（可附 `.index`）或 `.zip` 音色包，手机端自动完成量化注册；需要单档快编时可在导入时只建单档。
 4. **开变声**：在首页打开「一键变声」；本机音频引擎就绪后会先尝试 Shizuku 注入，Shizuku 不可用时自动尝试 Root；注入权限均不可用或失败时，仍保留纯试听。首页与灵动岛均可切换耳返监听；下拉快捷设置磁贴也可一键启停。
@@ -72,7 +72,7 @@
 
 ### 3. 全原生引擎：Whale DSP 机架、绑核与降噪三选一（PR #79）
 - **Whale DSP 机架已落地**：`whale_dsp_rack.hpp`（C++17，编译为 `libwhale_dsp.so`），噪声门（阈值 −50 dB）、5 段 EQ（120 / 400 / 1000 / 3000 / 8000 Hz，Q 0.9）、高通（80 Hz）、压缩（阈值 −24 dB，ratio 3.0）、16 线 FDN 混响（wet 0.12）；逐样本原地处理，热路径零堆分配。**混响默认关闭**，6 个预设均不启用混响。Airwindows Galactic 仅为混响拓扑参考，**未移植上游代码**。真机听感待验证。
-- **非商用依赖已移除**：`jniLibs` 与 CMake 中均已无 `libech_dsp.so`，`EchidnaRack.kt` 改为加载 `whale_dsp`（类名仍叫 `EchidnaRack`，仅名存）。v0.8.0 的既有 Release 仍含旧 `.so`；v0.9.0 正式 Release 资产将按发版核验清单解包验证。
+- **非商用依赖已移除**：v0.9.0 Release APK 已逐项解包确认无 `libech_dsp.so`，含自研 `libwhale_dsp.so`；`EchidnaRack.kt` 保留兼容类名/JNI 符号并加载新实现。较早的 v0.8.0 APK 仍含旧库。
 - **性能调优已落地（待真机验证）**：大核绑核 CpuPin（特征 / 合成线程绑核、ORT 线程亲和性、播放线程绑大核）、Android 12+（API 31+）ADPF 性能提示会话、DeviceTierAutoTuner 按逻辑核数 / 大核 id 自适应线程与档位——代码已接线，设备表现与分档阈值待真机校准。
 - **Oboe AAudio 输出为实验中**：默认关闭，需用户显式开启（且 API ≥ 26、AEC 可用），失败自动回退 AudioTrack；待真机验证。
 - **降噪是互斥三选一，不是三级叠加**：RNNoise（默认轻降噪，已落地）、GTCRN（按需验签下载，模型不随 APK 打包，已落地，待真机验证）、DPDFNet（Debug 实验开关，仅本次进程，落地延迟 **20 ms**，即 2 hops × 480 采样 @48 kHz；Kotlin / ORT 一致性与设备验收未完成）。三者开启其一即关闭其余。
@@ -105,7 +105,7 @@
 | `v0.6.0` | ✅ 已发布 | `app-release.apk` | `89,538,335 B`（`85.39 MiB`） | 基线 | M1 免 Root Shizuku 注入、SPSC 管线、269 单测 |
 | `v0.7.0` | ✅ 已发布 | `app-release.apk` | `19,502,768 B`（`18.60 MiB`） | −78.22% vs 0.6.0 | M2 端上 `.pth` / `.index` 导入、M3 原生 48 kHz 引擎、371 单测 |
 | `v0.8.0` | ✅ 正式发布 | `app-release.apk` | `19,723,144 B`（`18.81 MiB`），SHA-256 `cfc93d85…4ec3c` | 以发布资产为准 | 液态玻璃 / 灵动岛 / 音频进阶 / 632 单测（历史数） |
-| **`v0.9.0`** | 🚀 正式发行 | Release `app-release.apk` | 以正式资产实测数据为准 | — | 原生 Whale DSP、性能调优、一键变声与耳返、872 单测 |
+| **`v0.9.0`** | ✅ 正式发行 | Release `app-release.apk` | **`19,795,483 B`（`18.88 MiB`）**，SHA-256 `1b2dbf8692f1fa0d7a30d48eaa0583fc305dc28224d92b657a0bb2639c036343` | −77.89% vs 0.6.0 | Whale DSP、性能调优、一键变声 / 实时耳返、6 类录音源、872 单测 |
 
 > 版本 APK 字节数仅记录 GitHub Release 中的正式签名 `app-release.apk` 实测值；Debug 或 unsigned 产物不用于正式体积声明。v0.8.0 的 18.81 MiB 是本次核实重测的实测值（旧版 README 曾留空「待发布工作流核验」；任务书所称 ~18.9 MiB 高估约 0.09 MiB，已纠正）。
 
@@ -152,7 +152,7 @@ flowchart LR
 | `v0.6.0` | ✅ 已发布 | 免 Root Shizuku 注入、SPSC 管线、正式签名与 OTA |
 | `v0.7.0` | ✅ 已发布 | 端上 `.pth` 导入、全原生 48 kHz ORT 引擎 |
 | `v0.8.0` | ✅ 已发布 | 液态玻璃底栏 / 灵动岛、Root 音量键、音效板 / 黑胶 / 降噪 / 声纹档案、性能 HUD |
-| `v0.9.0` | ✅ 正式发版候选（tag / 云端签名发布流程随后执行） | 原生 DSP（WhaleRack）、CpuPin / ADPF、Oboe / DPDFNet 实验、自动变声与实时耳返；音色广场仍为规划 / 实验功能 |
+| `v0.9.0` | ✅ 已发布 | Whale DSP、CpuPin / ADPF、Oboe / DPDFNet 实验、一键变声与实时耳返；音色广场仍为规划 / 实验功能 |
 
 ---
 
