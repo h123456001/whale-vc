@@ -29,6 +29,7 @@ sealed interface IslandCommand {
     data class TriggerToggle(val source: IslandTriggerSource) : IslandCommand
     data object ToggleBypass : IslandCommand
     data object ToggleEngine : IslandCommand
+    data class SetEarbackEnabled(val enabled: Boolean) : IslandCommand
     data class SelectVoice(val roleId: String) : IslandCommand
     data class SetExpanded(val expanded: Boolean) : IslandCommand
     data class SetFloating(val enabled: Boolean) : IslandCommand
@@ -46,6 +47,7 @@ data class IslandSnapshot(
     val statusText: String = "鲸变已就绪",
     val latencyText: String = "",
     val triggerMode: IslandTriggerMode = IslandTriggerMode.HYBRID,
+    val earbackEnabled: Boolean = true,
 )
 
 object IslandStateBus {

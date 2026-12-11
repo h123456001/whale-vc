@@ -92,6 +92,11 @@ fun IslandConsole(onCommand: (IslandCommand) -> Unit = IslandStateBus::command) 
             ActionPill(if (state.engineRunning) "停止变声" else "启动变声") { onCommand(IslandCommand.ToggleEngine) }
             ActionPill(if (state.bypass) "恢复变声" else "原声保命") { onCommand(IslandCommand.ToggleBypass) }
         }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ActionPill("🎧 耳返监听：${if (state.earbackEnabled) "开" else "关"}", selected = state.earbackEnabled) {
+                onCommand(IslandCommand.SetEarbackEnabled(!state.earbackEnabled))
+            }
+        }
         if (state.voiceRoles.isNotEmpty()) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 state.voiceRoles.forEach { (id, name) ->

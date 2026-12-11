@@ -1,0 +1,35 @@
+# WhaleVC v0.9 一键变声与耳返验收报告
+
+- 日期：2026-12-11（Asia/Taipei）
+- 仓库：`E:/WhaleVC/repo`；Gradle 根：`E:/WhaleVC/repo/android`
+- 分支：`feat/v090-one-tap-voice-earback`
+- 基线：最新上游 `main` 经 GitHub API 与 `git fetch origin main` 均确认为 `e0a8f4a3781249fcfe9e3071abe6e61abe56ceaa`。
+- 本地提交：`fd383fa`（功能：一键变声与耳返监听）；`e549164`（合规：收紧音色许可并补来源署名）。
+- PR：[#82](https://github.com/weijievpl/whale-vc/pull/82)，base `main`，head repo `h123456001/whale-vc`，分支 `feat/v090-one-tap-voice-earback`。
+
+## 改动与验收口径
+
+- 主开关先启动本机音频；引擎就绪后按 Shizuku/Root 授权和模式自动尝试注入。Shizuku 不可用但检测到 Root 时切换到 Root；注入失败保留本机试听。
+- 启动/停止操作跟踪在途协程。停止会取消并等待待启动及自动注入/Root 切换任务结束，再释放注入和本机音频；重复开通请求不会重复创建注入。
+- 总线首页和灵动岛显示“🎧 耳返监听：开/关”。设置持久化到 `rvc_prefs/earback_enabled`；关闭耳返只静音本机播放。
+- 新配置默认启用六类录音源（含 MIC）。已保存的 `vm_inject_targets` 优先于新默认值读取。
+- Shizuku Binder UID 按事务局部传递；App 注册 UID 保持稳定。AudioPolicy 自动排除只排除注册 App UID，保留 shell UID 自检读取路径。
+- 通用音色目录仅放行 11 个精确 SPDX ID：Apache-2.0、MIT、BSD-2-Clause、BSD-3-Clause、CC0-1.0、CC-BY-4.0、ISC、Unlicense、GPL-3.0、GPL-3.0-only、LGPL-3.0。未知、自由文本、research/non-commercial/noncommercial/仅供/非商业全部拒绝。
+- `THIRD_PARTY_NOTICES.md` 澄清 `libech_dsp.so` 与 Echidna C++ 源码/头文件已移除，兼容 Kotlin 类名及 JNI 符号保留，DSP 实现为 WhaleVC C++17 `libwhale_dsp.so`；新增 Nekochu Apache-2.0 模型与 CSTR VCTK CC-BY-4.0 正式署名、来源链接及变更说明。
+
+## 本地实测
+
+- `:app:testProdDebugUnitTest :app:assembleProdDebug :app:assembleProdRelease`：`BUILD SUCCESSFUL`，2m23s，102 actionable tasks（23 executed、79 up-to-date）。
+- `python tools/ci-assert-tests.py`：JUnit `872` tests，0 failures、0 errors、0 skipped（94 个 XML 文件）；源码 `@Test=872`，下限 872，通过。
+- `python tools/test-ci-assert-tests.py`：15/15 通过，覆盖正例与 XML 损坏、跳过、失败、错误、数量差异等负控。
+- ProdDebug APK：`58,088,488` bytes，SHA-256 `a24ebc91a40cf021ca8926d268e25f186e8b10f275e55c9b5fe7e0b68780d96d`。
+- Unsigned ProdRelease APK：`19,783,219` bytes，SHA-256 `3a3e6f259d594828977789ec3de920d916fd6a2dec05a4f532dc9d540611e6d8`。
+- 两包各含 23 个 `.so`，包含 `lib/arm64-v8a/libwhale_dsp.so`；未发现 `libech_dsp.so` 或 `.onnx`。
+- `git diff --check` 通过。新分支新增 4 个 JVM 测试方法，测试门槛从基线 868 上调到 872。
+- Release 构建有 R8/Kotlin metadata 兼容警告，未阻断构建。真机双界面/注入验证未完成；PR #82 的 Actions 曾启动，最终状态以 PR checks 页面为准。
+
+## 未验证边界
+
+- 未在 Android 真机检查主开关、耳返 UI 同步、实际注入音频、六种录音源和 Shizuku shell 自检读音；当前结果是 JVM/source checks 和 APK 构建证据。
+- PR 初始 Actions run `48756770862`：密钥扫描、护栏脚本正反自测、单测及双变体构建均通过；报告更新后以 PR checks 页面上的最新 run 为准。
+- Nekochu 模型卡标注 Apache-2.0，并说明训练语料为 CSTR VCTK；VCTK DOI 记录确认 CC-BY-4.0。该声明不构成权利链的法律意见。

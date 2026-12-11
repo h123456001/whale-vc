@@ -15,13 +15,13 @@ import org.json.JSONObject
  * 没有任何顶层 pth/index 解析；本模块是**扩展而非重复**，不改动 Catalog.kt。
  * 门禁规则尽量与 Catalog.kt 对齐（出处见各处注释与分报告对照表）：
  *  - SHA-256：v2 只认 64 位小写十六进制（Catalog.canonicalSha256 的 v2 分支）；
- *  - 许可：沿用 Catalog 的 NON_DECLARED_LICENSES 集合语义（该集合在 Catalog.kt 内为
- *    private，本模块按原样镜像一份并注明出处，不改 Catalog.kt 暴露它）；
+ *  - 许可：仅接受严格 SPDX 白名单中的精确值（trim + lowercase 后比较）；未知值、
+ *    自由文本、研究/非商用声明默认拒绝，不进入一键下载计划；
  *  - refF0Hz：70..500 Hz（Catalog.parse 与 RoleReferenceProfiler.writeCatalogReference
  *    的同一区间）；但本模块更严格——越界直接熔断条目，而 Catalog.kt 是静默置 null；
  *  - 镜像：只收 SharedDownloader.validateHttpsSource 放行的 HTTPS 源。
- *  本模块额外收紧的两点（分报告有说明）：license 为 null 直接熔断；含非商用标记
- *  （non-commercial / CC BY-NC / “仅供…” / “非商业”）直接熔断。
+ *  许可准入：
+ *  白名单外、含 research / non-commercial / CC BY-NC / “仅供…” / “非商业”等声明直接熔断。
  *
  * 纯 Kotlin + org.json，不引用任何 android.* API，可在纯 JVM 单测里跑。
  * 网络探测与下载不在本文件：见 UniversalVoiceImportPlan。
@@ -59,19 +59,17 @@ object UniversalVoiceCatalog {
     private val MIRROR_PREFERENCE = listOf("huggingface", "modelscope")
 
     /**
-     * 未声明有效许可的取值集合。
-     * 逐字镜像 Catalog.kt 的 private NON_DECLARED_LICENSES（PR #76 落地），因为该集合
-     * 未公开、且本次任务只写新文件而不改 Catalog.kt，所以在此复刻一份并注明出处；
-     * 若上游改动此处，须同步更新（见分报告未验证边界）。
+     * 一键下载允许的 SPDX 标识符；比较前只做 trim + lowercase，禁止模糊匹配和自由文本。
+     * GPL/LGPL 在此处表示许可证本身允许商业使用，不代表目录中的模型没有其他权利限制。
      */
-    private val NON_DECLARED_LICENSES = setOf(
-        "", "unknown", "tbd", "n/a", "na", "none", "null",
-        "noassertion", "unlicensed", "proprietary", "all rights reserved", "-", "?",
+    private val COMMERCIAL_LICENSE_ALLOWLIST = setOf(
+        "apache-2.0", "mit", "bsd-2-clause", "bsd-3-clause", "cc0-1.0",
+        "cc-by-4.0", "isc", "unlicense", "gpl-3.0", "gpl-3.0-only", "lgpl-3.0",
     )
 
-    /** 明确的非商用标记：命中即熔断（比 Catalog.kt 的门禁更严，见文件头说明）。 */
+    /** 明确的研究/非商用标记：命中即熔断（白名单之外的值同样默认拒绝）。 */
     private val NON_COMMERCIAL_MARKERS = listOf(
-        "non-commercial", "noncommercial", "cc-by-nc", "cc by-nc", "仅供", "非商业",
+        "research", "non-commercial", "noncommercial", "cc-by-nc", "cc by-nc", "仅供", "非商业",
     )
 
     /** 校验通过的单个 .pth / .index 文件描述。 */
@@ -119,16 +117,17 @@ object UniversalVoiceCatalog {
         val issues: List<String>,
     )
 
-    /** 与 Catalog.hasMeaningfulLicense 相同的判定（Catalog.kt 内为 private，此处复刻）。 */
+    /** 许可是否为白名单中的精确 SPDX 标识符。 */
     fun hasMeaningfulLicense(license: String?): Boolean {
         val normalized = license?.trim()?.lowercase() ?: return false
-        return normalized !in NON_DECLARED_LICENSES && !normalized.startsWith("unknown")
+        return normalized in COMMERCIAL_LICENSE_ALLOWLIST
     }
 
-    /** 许可是否可商用：排除明确的非商用标记。 */
+    /** 许可是否可商用：白名单外或含研究/非商用标记都拒绝。 */
     fun isCommerciallyUsable(license: String?): Boolean {
         val normalized = license?.trim()?.lowercase() ?: return false
-        return NON_COMMERCIAL_MARKERS.none { normalized.contains(it) }
+        return normalized in COMMERCIAL_LICENSE_ALLOWLIST &&
+            NON_COMMERCIAL_MARKERS.none { normalized.contains(it) }
     }
 
     /**
@@ -139,7 +138,7 @@ object UniversalVoiceCatalog {
         val reasons = mutableListOf<String>()
         if (entry.schema != 2) reasons += "schema 必须为 2，实际 ${entry.schema}"
         if (!hasMeaningfulLicense(entry.license)) reasons += "license 未声明有效许可：${entry.license}"
-        if (!isCommerciallyUsable(entry.license)) reasons += "license 含非商用标记：${entry.license}"
+        if (!isCommerciallyUsable(entry.license)) reasons += "license 未命中可商用 SPDX 白名单或含研究/非商用声明：${entry.license}"
         if (!entry.canOneTapDownload) reasons += "不满足一键下载许可门禁"
         checkFile(entry.pth, "pth", reasons)
         entry.index?.let { checkFile(it, "index", reasons) }
@@ -218,7 +217,7 @@ object UniversalVoiceCatalog {
         ArchivePathSafety.validateModelId(id)
         val license = if (obj.isNull("license")) null else obj.optString("license").trim().ifEmpty { null }
         require(hasMeaningfulLicense(license)) { "license 未声明有效许可" }
-        require(isCommerciallyUsable(license)) { "license 含非商用标记：$license" }
+        require(isCommerciallyUsable(license)) { "license 未命中可商用 SPDX 白名单或含研究/非商用声明：$license" }
         val artifact = obj.optString("artifact", "pth").trim().lowercase()
         require(artifact == "pth") { "artifact 必须为 pth，实际 $artifact" }
         val version = obj.optString("version", "").trim().lowercase()

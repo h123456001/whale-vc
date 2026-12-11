@@ -86,6 +86,7 @@ fun GlassBusScreen(
         else vm.postNotice("需要麦克风权限才能启动变声，请前往系统设置开启")
     }
     val halActive by vm.halActive.collectAsStateWithLifecycle()
+    val earbackEnabled by vm.earbackEnabled.collectAsStateWithLifecycle()
     val injectRunning by vm.injectRunning.collectAsStateWithLifecycle()
     val engineStats by vm.engineStats.collectAsStateWithLifecycle()
     val inputLevel by vm.inputLevel.collectAsStateWithLifecycle()
@@ -408,6 +409,33 @@ fun GlassBusScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // ===== 主控下方耳返一键开关 =====
+        GlassEntrance(2) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(GlassPalette.PillShape)
+                    .background(GlassPalette.pillFloatingSurface())
+                    .border(.8.dp, if (earbackEnabled) GlassPalette.Primary.copy(alpha = .55f) else GlassPalette.wellBorder(), GlassPalette.PillShape)
+                    .clickable { vm.setEarbackEnabled(!earbackEnabled) }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "🎧 耳返监听：${if (earbackEnabled) "开" else "关"}",
+                    fontSize = 13.sp,
+                    color = if (earbackEnabled) GlassPalette.Primary else GlassPalette.Ink2,
+                    fontWeight = FontWeight(700),
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = if (earbackEnabled) "本机可听" else "连麦时关闭可避免回声",
+                    fontSize = 11.sp,
+                    color = GlassPalette.Ink2,
+                )
             }
         }
 
