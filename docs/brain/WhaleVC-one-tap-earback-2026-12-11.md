@@ -21,12 +21,12 @@
 
 - Root 启动/停止竞态收口：每代 `RootHelperLaunch` 使用独立 permit、PID 文件和 token；Root 的资格检查、`suExec` 拉起及 PID 握手在 `runIfCurrent(..., lifecycleCleanupLock)` 内与 `release()` 线性化；shell 使用 `exec /system/bin/app_process`，延迟阶段仍检查 permit；清理按代际和对象身份撤销 permit、再执行 stop/回收。Root 的取消出口统一由 `finally` 调用一次 `finishStart(...)`。资源落盘位于生命周期锁外，并由独立资源锁串行化。
 - 首次 focused 编译暴露了 source guard 的字符串插值错误（`InjectP0SourceGuardTest.kt:89`，`Unresolved reference 'helperDir'`）；已修正为字面量 `${'$'}helperDir`，未改变生产逻辑。随后 `:app:testProdDebugUnitTest --tests 'com.rvc.app.InjectP0SourceGuardTest' --tests 'com.rvc.app.V090OneTapFeaturePolicyTest'`：`BUILD SUCCESSFUL`，41s，26 actionable tasks（2 executed、24 up-to-date）。
-- 当前完整命令 `:app:testProdDebugUnitTest :app:assembleProdDebug :app:assembleProdRelease`：`BUILD SUCCESSFUL`，3m02s，102 actionable tasks（21 executed、81 up-to-date）。Release 仍有 R8/Kotlin metadata 兼容警告，未阻断构建。
-- `python tools/ci-assert-tests.py`：JUnit `872` tests，0 failures、0 errors、0 skipped（94 个 XML 文件）；源码 `@Test=872`，下限 872，通过。
-- `python tools/test-ci-assert-tests.py`：15/15 通过，覆盖正例与 XML 损坏、跳过、失败、错误、数量差异等负控。
-- 当前 ProdDebug APK：`58,103,676` bytes，SHA-256 `18eddb9c8aaf4369d481707a97b5d95329ed40551193e222695e9f8ee90ed2c7`。
-- 当前 unsigned ProdRelease APK：`19,788,855` bytes，SHA-256 `4c6dd1cdb12efbbedc609fd541e7847441fb7029e77badddb6aadb1ac301c73d`。
-- 两包各含 23 个 `.so`，包含 `lib/arm64-v8a/libwhale_dsp.so`；未发现 `libech_dsp.so` 或 `.onnx`。`git diff --check` 通过（仅有已知 LF→CRLF 提示）。
+- 当前 follow-up 提交 `dbebede84b270d8af896a78877fa09ba9cd1a5b3` 上的完整命令 `:app:testProdDebugUnitTest :app:assembleProdDebug :app:assembleProdRelease`：`BUILD SUCCESSFUL`，2m59s，102 actionable tasks（27 executed、75 up-to-date）。Release 仍有 R8/Kotlin metadata 兼容警告，未阻断构建。
+- 提交后的 `python tools/ci-assert-tests.py`：JUnit `872` tests，0 failures、0 errors、0 skipped（94 个 XML 文件）；源码 `@Test=872`，下限 872，通过。
+- 提交后的 `python tools/test-ci-assert-tests.py`：15/15 通过，覆盖正例与 XML 损坏、跳过、失败、错误、数量差异等负控。
+- 在提交 `dbebede84b270d8af896a78877fa09ba9cd1a5b3` 上构建的 ProdDebug APK：`58,103,664` bytes，SHA-256 `d63861d28b006510564f8dc352c323bb358bed65cd082c885da31078438dfede`。
+- 同一提交上构建的 unsigned ProdRelease APK：`19,788,843` bytes，SHA-256 `72bf2dab6c32ca0632a140afbad90e3c134e4445f808c59ffa8cce98f963f108`。
+- 两包各含 23 个 `.so`，包含 `lib/arm64-v8a/libwhale_dsp.so`；未发现 `libech_dsp.so` 或 `.onnx`。构建前工作树干净；`git diff --check` 通过。
 - 本 follow-up 仍仅为本地分支 `fix/v090-helper-start-release-race`，没有新增 PR/远端 CI；PR #82 的 Actions run `48759160856` 仍只证明旧 head `c81bb8a`，且 PR 已合并。真机双界面/注入验证未完成。
 
 ## 未验证边界
