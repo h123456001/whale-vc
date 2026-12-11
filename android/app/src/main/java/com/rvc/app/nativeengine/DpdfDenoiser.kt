@@ -186,9 +186,9 @@ class DpdfDenoiser private constructor(
                         processHop(hop)
                         hopFill = 0
                     }
-                    // Complete the causal look-ahead needed to drain a fixed 20 ms tail,
-                    // including when the final capture chunk ended inside a 480-sample hop.
-                    if (delay.queuedSamples() < LATENCY_SAMPLES && framer.padToNextFrame()) processCurrentFrame()
+                    // Pre-roll can fill the delay ring before the real signal tail is framed;
+                    // always process the final pending frame, including partial 480-sample hops.
+                    if (framer.padToNextFrame()) processCurrentFrame()
                     check(delay.queuedSamples() >= LATENCY_SAMPLES) {
                         "DPDF flush could not produce the configured latency tail"
                     }

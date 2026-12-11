@@ -31,6 +31,22 @@ class DpdfStreamingParityTest {
         assertFiniteAndBounded(first.samples)
     }
 
+    @Test fun flushProcessesSubWindowPulsePastThePreRollZeros() {
+        val input = FloatArray(479)
+        val pulseSample = 300
+        input[pulseSample] = 0.5f
+        val result = DpdfDenoiser(
+            DeterministicStatefulInference(fixedGain = 1f),
+            floatArrayOf(0f, 0f),
+        ).use { denoiser -> runStream(denoiser, input, intArrayOf(479)) }
+        val expected = input[pulseSample] * DpdfFft960.vorbisWindow[pulseSample] * DpdfFft960.vorbisWindow[pulseSample]
+
+        assertEquals(input.size + DpdfDenoiser.LATENCY_SAMPLES, result.samples.size)
+        assertTrue("short stream pulse was lost behind pre-roll zeros", result.samples[pulseSample + DpdfDenoiser.LATENCY_SAMPLES] > 0f)
+        assertEquals(expected, result.samples[pulseSample + DpdfDenoiser.LATENCY_SAMPLES], 2e-4f)
+        assertFiniteAndBounded(result.samples)
+    }
+
     @Test fun flushAlwaysDrainsExactlyTwentyMillisecondsAcrossHopAndWindowBoundaries() {
         val lengths = intArrayOf(1, 479, 480, 481, 959, 960, 961, 8_173)
         for (length in lengths) {
