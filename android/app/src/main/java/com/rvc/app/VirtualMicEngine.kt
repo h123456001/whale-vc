@@ -472,8 +472,6 @@ object VirtualMicEngine {
         targets: List<Target>,
         onState: (ok: Boolean, err: String?, cancelled: Boolean) -> Unit,
     ) {
-        RvcDiagnostics.record("VirtualMicEngine.startHelper targets=${targets.size}")
-        cachedAppCtx = ctx.applicationContext
         // ============ 【v0.4.10a / P1-C】代际生命周期的正确顺序 ============
         //
         // 旧实现（v0.4.4 → v0.4.9a，100% 必现的死锁式 bug）：
@@ -494,31 +492,38 @@ object VirtualMicEngine {
         //   ①之后 ownerGen 已经是 0，并发的 release() 读到 0 直接 no-op（见 release 实现），
         //   根本不会把目标指到我们即将创建的新代际上。真正会误杀新代际的是
         //   「先领号再 cleanup」——那才是旧代码的写法。
-        val gen = synchronized(lifecycleCleanupLock) {
-            val g = life.beginAfterCleanup { stale ->
-                val staleSink = currentSink
-                val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
-                if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
-                cleanupDetached(stale, reason = "startHelper 前置清场", expectedBinder = staleBinder)
-            }
-            synchronized(this) {
-                if (life.isOwner(g)) {
-                    cachedAppCtx = ctx.applicationContext
-                    lastError = null
-                    diagDir = ctx.filesDir?.absolutePath
-                    currentMode = InjectMode.ROOT
-                    currentSink = null
-                    currentGen = g
-                    RvcResampler.reset()
-                }
-            }
-            g
-        }
-
-        // 每个请求一张"终态只发一次"的票（见 finishStart）
-        val ticket = life.newTicket(gen)
-
         Thread({
+            RvcDiagnostics.record("VirtualMicEngine.startHelper targets=${targets.size}")
+            cachedAppCtx = ctx.applicationContext
+            val startSession = runCatching {
+                synchronized(lifecycleCleanupLock) {
+                    val g = life.beginAfterCleanup { stale ->
+                        val staleSink = currentSink
+                        val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
+                        if (currentMode == InjectMode.SHIZUKU) runCatching { staleSink?.flushSilence() }
+                        cleanupDetached(stale, reason = "startHelper 前置清场", expectedBinder = staleBinder)
+                    }
+                    synchronized(this) {
+                        if (life.isOwner(g)) {
+                            cachedAppCtx = ctx.applicationContext
+                            lastError = null
+                            diagDir = ctx.filesDir?.absolutePath
+                            currentMode = InjectMode.ROOT
+                            currentSink = null
+                            currentGen = g
+                            RvcResampler.reset()
+                        }
+                    }
+                    g to life.newTicket(g)
+                }
+            }.getOrElse { t ->
+                val error = t.message ?: t.javaClass.simpleName
+                lastError = error
+                runCatching { onState(false, error, false) }
+                return@Thread
+            }
+            val gen = startSession.first
+            val ticket = startSession.second
             var ok = false
             var err: String? = null
             // 取消 = 本请求被更新的请求（或 release）取代，既不是成功也不是失败。
@@ -614,18 +619,11 @@ object VirtualMicEngine {
                     "case \"\$c\" in *VmicInject*) kill -9 \${p#/proc/} 2>/dev/null;; " +
                     "esac; done; }; " +
                     "touch '$dir/stop' 2>/dev/null; " +
-                    // ① 优雅停：给 helper 自己 unregisterAudioPolicy 的时间
-                    // 【v0.3.8】16×0.25s=4s → 8×0.2s=1.6s。实测 helper 收到 stop
-                    // 后 0.3s 内就完成注销，4 秒纯属浪费，还会挤占后面等 helper
-                    // 起来的 22 秒预算（清场 10s + helper 退避 14.7s > 22s → 必超时）。
-                    "for i in 1 2 3 4 5 6 7 8; do " +
-                    "alive || break; sleep 0.2; done; " +
-                    // ② 兜底强杀
-                    "force; sleep 0.5; " +
-                    // ③ 等进程真的消失（Policy 随进程死亡释放）
-                    "for i in 1 2 3 4 5 6; do " +
-                    "alive || break; sleep 0.2; done; " +
-                    // ④ 清场：status/log/stop 全删，且反复确认 stop 真的没了
+                    "if alive; then " +
+                    // No residual helper at first check: skip both force() and its 0.5 s wait.
+                    "for i in 1 2 3 4 5 6 7 8; do alive || break; sleep 0.2; done; " +
+                    "if alive; then force; sleep 0.5; " +
+                    "for i in 1 2 3 4 5 6; do alive || break; sleep 0.2; done; fi; fi; " +
                     "rm -f '$status' '$log' '$dir/stop'; " +
                     "for i in 1 2 3 4 5 6; do " +
                     "[ -e '$dir/stop' ] || break; " +
@@ -678,9 +676,8 @@ object VirtualMicEngine {
                 // helper 周期检查 /proc/<pid> 是否还在；App 被系统 LMK 杀死后
                 // helper 会自我退出并释放 AudioPolicy（实测发现过孤儿 helper
                 // 长期残留——root 进程不参与 LMK，必须自愈）。
-                val appPidSetup = "echo ${android.os.Process.myPid()} > '$dir/app_pid'"
-                suExec(su, appPidSetup)
-                val run = "cd '$dir' && . '$dir/env.sh' && " +
+                val run = "echo ${android.os.Process.myPid()} > '$dir/app_pid'; " +
+                    "cd '$dir' && . '$dir/env.sh' && " +
                     "VMIC_STATE_DIR='$dir' " +
                     "CLASSPATH='$dir/vmic_inject.dex' nohup /system/bin/app_process " +
                     "/system/bin VmicInject 0 ${presetList(targets)} app " +
@@ -936,7 +933,9 @@ object VirtualMicEngine {
         val appCtx = ctx.applicationContext
         cachedAppCtx = appCtx
         Thread({
-            val gen = synchronized(lifecycleCleanupLock) {
+            var gen = 0
+            try {
+            gen = synchronized(lifecycleCleanupLock) {
                 val g = life.beginAfterCleanup { stale ->
                     val staleSink = currentSink
                     val staleBinder = if (currentMode == InjectMode.SHIZUKU) WhaleShizukuLauncher.currentBinderToken() else null
@@ -1023,6 +1022,12 @@ object VirtualMicEngine {
                 return@Thread
             }
             onState(true, null, false)
+            } catch (t: Throwable) {
+                val err = t.message ?: t.javaClass.simpleName
+                lastError = err
+                if (gen != 0) runCatching { cleanupHelper(gen, "Shizuku start uncaught exception") }
+                runCatching { onState(false, err, false) }
+            }
         }, "vmic-shizuku-start").apply { isDaemon = true; start() }
     }
 
@@ -1146,7 +1151,7 @@ object VirtualMicEngine {
         }
         runCatching { streamToFlush?.close() }
         sinkStream = null
-        if (helperDir.isNotEmpty()) {
+        if (helperDir.isNotEmpty() && InjectModeCleanupPolicy.needsRootTeardown(oldMode)) {
             val su = suPath()
             if (su != null) {
                 // 【根因修复】原实现用 `sh -c '$alive'` / `sh -c '$force'`，
@@ -1358,46 +1363,94 @@ object VirtualMicEngine {
      *
      * @return preset -> rms（负数表示失败），空 map 表示探针不可用
      */
-    fun selfTestAll(presets: List<Int>, timeoutMs: Long = 20_000): Map<Int, Double> {
+    /** Copy the self-test dex through the authorized shell command channel in bounded base64 chunks. */
+    private fun stageSelfTestDexForShizuku(ctx: Context): String? {
+        val bytes = runCatching { ctx.assets.open("vmicinject/selftest.dex").use { it.readBytes() } }.getOrNull()
+        if (bytes == null) {
+            lastError = "自检 dex 资源缺失"
+            return null
+        }
+        val remote = "/data/local/tmp/${ctx.packageName.replace(Regex("[^A-Za-z0-9_.-]"), "_")}_selftest.dex"
+        fun commandOk(output: String): Boolean {
+            if (output.startsWith("ERR ")) return false
+            return Regex("__WVC_RC__=0\\s*$").containsMatchIn(output)
+        }
+        val init = WhaleShizukuLauncher.shellCmd("mkdir -p /data/local/tmp; : > '$remote' && chmod 644 '$remote'; echo __WVC_RC__=\$?")
+        if (!commandOk(init)) { lastError = "Shizuku 无法准备 shell 可读自检 dex"; return null }
+        val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        for (chunk in encoded.chunked(4096)) {
+            val output = WhaleShizukuLauncher.shellCmd("printf '%s' '$chunk' | base64 -d >> '$remote'; echo __WVC_RC__=\$?")
+            if (!commandOk(output)) {
+                WhaleShizukuLauncher.shellCmd("rm -f '$remote'")
+                lastError = "Shizuku 自检 dex 传输失败"
+                return null
+            }
+        }
+        val chmod = WhaleShizukuLauncher.shellCmd("chmod 444 '$remote'; echo __WVC_RC__=\$?")
+        if (!commandOk(chmod)) {
+            WhaleShizukuLauncher.shellCmd("rm -f '$remote'")
+            lastError = "Shizuku 无法设置自检 dex 权限"
+            return null
+        }
+        return remote
+    }
+
+    private fun parseSelfTestOutput(output: String): Map<Int, Double> {
+        val result = LinkedHashMap<Int, Double>()
+        Regex("preset=(\\d+)\\s+got=(\\d+)\\s+rms=(-?[0-9.]+)").findAll(output).forEach { match ->
+            val preset = match.groupValues[1].toIntOrNull() ?: return@forEach
+            val rms = match.groupValues[3].toDoubleOrNull() ?: return@forEach
+            result[preset] = rms
+        }
+        return result
+    }
+
+    fun selfTestAll(ctx: Context, presets: List<Int>, timeoutMs: Long = 20_000): Map<Int, Double> {
+        val spec = presets.joinToString(",")
+        if (currentMode == InjectMode.SHIZUKU) {
+            val remoteDex = stageSelfTestDexForShizuku(ctx) ?: return emptyMap()
+            return try {
+                val timeoutSec = ((timeoutMs.coerceAtLeast(1L) + 999L) / 1000L).coerceIn(1L, 30L)
+                val cmd = "cd /data/local/tmp && CLASSPATH='$remoteDex' timeout $timeoutSec /system/bin/app_process /system/bin SelfTestAll $spec 2>&1; rc=\$?; echo __WVC_RC__=\$rc"
+                val output = WhaleShizukuLauncher.shellCmd(cmd)
+                if (output.startsWith("ERR ")) { lastError = output.take(512); return emptyMap() }
+                val rc = Regex("__WVC_RC__=(-?\\d+)\\s*$").find(output)?.groupValues?.get(1)?.toIntOrNull()
+                if (rc != 0) { lastError = "Shizuku 自检进程失败（rc=${rc ?: "unknown"}）"; emptyMap() }
+                else parseSelfTestOutput(output.substringBeforeLast("__WVC_RC__="))
+            } catch (t: Throwable) {
+                lastError = "Shizuku 自检失败: ${t.message ?: t.javaClass.simpleName}"
+                emptyMap()
+            } finally {
+                runCatching { WhaleShizukuLauncher.shellCmd("rm -f '$remoteDex'") }
+            }
+        }
         val su = suPath() ?: return emptyMap()
         val dir = helperDir.ifEmpty { return emptyMap() }
         val dex = java.io.File(dir, "selftest.dex")
         if (!dex.isFile) return emptyMap()
-        val spec = presets.joinToString(",")
-        // 【v0.4.3 / P0-02】环境清理收归 suExec，这里不再重复 unset / export。
-        // 原代码硬编码 export LD_LIBRARY_PATH=... ，已按任务要求 4、5 移除：
-        //   真机实测"仅 unset"足以让 app_process 正常启动并读取麦克风。
-        val cmd = "cd '$dir' && . '$dir/env.sh' && " +
-            "CLASSPATH='${dex.absolutePath}' " +
-            "/system/bin/app_process /system/bin SelfTestAll $spec 2>/dev/null"
+        val cmd = "cd '$dir' && . '$dir/env.sh' && CLASSPATH='${dex.absolutePath}' /system/bin/app_process /system/bin SelfTestAll $spec 2>/dev/null"
         return try {
-            // mergeStderr=true 复刻原来的 redirectErrorStream(true) 行为
             val p = suExec(su, cmd, mergeStderr = true)
-            // 必须限时：su 在某些 ROM 上会卡住不返回，
-            // 无超时的 readText() 会把调用线程永久挂住（这正是 ANR 的另一半原因）。
             val out = StringBuilder()
-            val t = Thread {
-                runCatching { out.append(p.inputStream.bufferedReader().readText()) }
-            }
-            t.isDaemon = true
-            t.start()
-            t.join(timeoutMs)
-            if (t.isAlive) {
+            val reader = Thread { runCatching { out.append(p.inputStream.bufferedReader().readText()) } }
+            reader.isDaemon = true
+            reader.start()
+            reader.join(timeoutMs)
+            if (reader.isAlive) {
                 runCatching { p.destroyForcibly() }
+                runCatching { p.waitFor(150, java.util.concurrent.TimeUnit.MILLISECONDS) }
                 lastError = "自检超时（${timeoutMs}ms），已放弃"
                 return emptyMap()
             }
             runCatching { p.waitFor() }
-            val res = LinkedHashMap<Int, Double>()
-            Regex("preset=(\\d+)\\s+got=(\\d+)\\s+rms=(-?[0-9.]+)").findAll(out).forEach { m ->
-                val preset = m.groupValues[1].toIntOrNull() ?: return@forEach
-                val rms = m.groupValues[3].toDoubleOrNull() ?: return@forEach
-                res[preset] = rms
-            }
-            res
+            parseSelfTestOutput(out.toString())
         } catch (t: Throwable) {
             lastError = "自检执行失败: ${t.message}"
             emptyMap()
         }
     }
+
+    /** Backwards-compatible root-mode entry; callers needing SHIZUKU must pass Context explicitly. */
+    fun selfTestAll(presets: List<Int>, timeoutMs: Long = 20_000): Map<Int, Double> =
+        cachedAppCtx?.let { selfTestAll(it, presets, timeoutMs) } ?: emptyMap()
 }

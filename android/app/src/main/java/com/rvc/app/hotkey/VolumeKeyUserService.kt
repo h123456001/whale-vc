@@ -111,7 +111,7 @@ class VolumeKeyUserService : Binder() {
         const val VALUE_PRESS = 1
         const val VALUE_RELEASE = 0
         const val VALUE_REPEAT = 2
-        const val DESTROY_TRANSACTION = 16_777_115
+        const val DESTROY_TRANSACTION = 16_777_114
         private val VOLUME_CODES = setOf(VolumeKeyTransportArbiter.KEY_VOLUME_DOWN, VolumeKeyTransportArbiter.KEY_VOLUME_UP)
     }
 }

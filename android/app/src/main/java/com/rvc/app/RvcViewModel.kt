@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -3036,6 +3038,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     val injectMode: StateFlow<InjectMode> = _injectMode.asStateFlow()
     fun setInjectMode(mode: InjectMode) {
         if (mode == InjectMode.PRIV_APP || mode == InjectMode.SHM) return
+        if (_injectOpening.value) return
         val app = getApplication<Application>()
         if (mode == InjectMode.SHIZUKU && !WhaleShizukuLauncher.shizukuPermitted(app)) {
             WhaleShizukuLauncher.requestShizukuPermission(app) { granted ->
@@ -3045,12 +3048,25 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         }
         val blocked = if (mode == InjectMode.SHIZUKU) WhaleShizukuLauncher.gateBlockedReason(app) else null
         if (blocked != null) { _notice.value = blocked; return }
+        injectWatchdog?.cancel()
+        injectWatchdog = null
+        injectReqSeq.invalidateAll()
+        _injectOpening.value = true
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { VirtualMicEngine.release(app) }
-            VirtualMicEngine.currentMode = mode
-            _injectMode.value = mode
-            core.prefs.edit().putString("vm_inject_mode", mode.name).apply()
-            _injectRunning.value = false
+            try {
+                withContext(Dispatchers.IO) {
+                    VirtualMicEngine.release(app)
+                    WhaleShizukuLauncher.resetBackend(app)
+                }
+                VirtualMicEngine.currentMode = mode
+                _injectMode.value = mode
+                core.prefs.edit().putString("vm_inject_mode", mode.name).apply()
+                _injectRunning.value = false
+            } catch (t: Throwable) {
+                _notice.value = "切换注入模式失败：${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                _injectOpening.value = false
+            }
         }
     }
 
@@ -3138,7 +3154,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             // 会把刚关掉的通道重新标成 running=true（UI 与真实状态脱节，
             // 正是"点关闭却还显示已开启"这类问题的来源）。
             injectReqSeq.invalidateAll()
-            VirtualMicEngine.release(getApplication())
+            withContext(Dispatchers.IO) { VirtualMicEngine.release(getApplication()) }
             _injectRunning.value = false
             _injectOpening.value = false
             return "注入通道已关闭，目标应用恢复原始麦克风"
@@ -3351,7 +3367,15 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     /** 读一次录音活动 → 决策 → 执行。 */
     private suspend fun tickArbiter() = withContext(Dispatchers.IO) {
         val selfUid = getApplication<Application>().applicationInfo.uid
-        val active = InjectArbiter.replay(readRecordActivity())
+        val activityLines = readRecordActivity()
+        if (activityLines == null) {
+            // Permission/command failure is not an empty activity snapshot. Preserve any user-open
+            // route and skip this poll rather than interpreting denied access as no targets.
+            val unavailable = InjectRecordReadPolicy.actionForUnavailable(VirtualMicEngine.isRunning())
+            if (unavailable is InjectArbiter.Action.Keep) debugLog("[arbiter] ${unavailable.reason} -> Keep")
+            return@withContext
+        }
+        val active = InjectArbiter.replay(activityLines)
         val targets = InjectArbiter.targets(active, selfUid)
         if (targets.isNotEmpty()) lastActiveMs = System.currentTimeMillis()
         _injectTargetsLive.value = targets.map {
@@ -3447,15 +3471,25 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
      *   这正是 P0-02 修好的那个坑，P1-E 新写的这条路径又踩了一次。
      *   DeviceGuard.suExec 内部统一加 `unset LD_LIBRARY_PATH LD_PRELOAD LD_DEBUG`。
      */
-    private fun readRecordActivity(): List<String> {
-        val out = runCatching {
-            val (_, txt) = DeviceGuard.suExec(
-                "timeout 3 dumpsys audio 2>/dev/null | " +
-                    "sed -n \"/Events log: recording activity/,/AudioDeviceBroker/p\"",
-                maxOutputBytes = 1 shl 20,
-            )
-            txt
-        }.getOrDefault("")
+    private fun readRecordActivity(): List<String>? {
+        val out = if (_injectMode.value == InjectMode.SHIZUKU) {
+            val command = "timeout 3 dumpsys audio 2>/dev/null | sed -n '/Events log: recording activity/,/AudioDeviceBroker/p'; rc=\$?; echo __WVC_RC__=\$rc"
+            val shellOutput = runCatching { WhaleShizukuLauncher.shellCmd(command) }.getOrNull() ?: return null
+            when (val parsed = InjectRecordCommandPolicy.parse(shellOutput)) {
+                is InjectRecordReadPolicy.Result.Success -> return parsed.lines
+                InjectRecordReadPolicy.Result.Unavailable -> return null
+            }
+        } else {
+            val (rc, text) = runCatching {
+                DeviceGuard.suExec(
+                    "timeout 3 dumpsys audio 2>/dev/null | " +
+                        "sed -n \"/Events log: recording activity/,/AudioDeviceBroker/p\"",
+                    maxOutputBytes = 1 shl 20,
+                )
+            }.getOrNull() ?: return null
+            if (rc != 0 || !text.contains("Events log: recording activity") || !text.contains("AudioDeviceBroker")) return null
+            text
+        }
         return out.lines().filter { it.contains(" rec ") }
     }
 
@@ -3758,67 +3792,42 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
      *
      * 返回值直接就是可显示的多行文本，UI 不需要再加工。
      */
-    suspend fun selfTestInject(): String {
-        if (!VirtualMicEngine.isRunning()) return "请先开启注入通道"
+    suspend fun selfTestInject(): SelfTestReport {
         val targets = _injectTargets.value.toList()
-        if (targets.isEmpty()) return "没有启用任何注入目标"
+        if (!VirtualMicEngine.isRunning()) return SelfTestReport(0, targets.size, "请先开启注入通道", 0)
+        if (targets.isEmpty()) return SelfTestReport(0, 0, "没有启用任何注入目标", 0)
 
-        // 【v223.3 / I2】自检必须"引擎真的在产出"才有意义。
-        // 之前 0/6 全红的真机数据里，同一时刻 engineProduced=0、injectWritten=0，
-        // 目标端读到的只是噪声底（RMS 3~59，而门限是 300）——
-        // 那不是"覆盖不了"，是根本没有信号可覆盖。没有信号的 0/6 会误导判断，
-        // 所以这里直接拦下并说明要做什么。（返回值仍是纯文本，格式沿用原有约定。）
-        val produced = AppAudioPreview.engineProduced
-        val written = AppAudioPreview.injectWritten
-        if (produced <= 0L || written <= 0L) {
-            return "请先启动变声并说几句话，再点自检\n" +
-                "（现在引擎输出 $produced 样本、注入写入 $written 样本，" +
-                "没有信号时自检结果必然是 0）"
-        }
-
-        // 关键：整体放 IO 线程。subprocess + 2.5 秒阻塞绝不能碰主线程。
+        val app = getApplication<Application>()
+        val testTargets = targets.map { SelfTestTarget(it.preset, it.label) }
+        val toneSamples = java.util.concurrent.atomic.AtomicLong(0L)
         val result = withContext(Dispatchers.IO) {
-            VirtualMicEngine.selfTestAll(targets.map { it.preset })
-        }
-
-        if (result.isEmpty()) {
-            val why = VirtualMicEngine.lastError ?: "探针未就绪"
-            return "无法自检：$why\n（自检需要 root 才能以独立 uid 读回注入内容）"
-        }
-
-        val sb = StringBuilder()
-        var passCount = 0
-        for (t in targets) {
-            val rms = result[t.preset] ?: continue
-            val ok = rms > 300
-            if (ok) passCount++
-            val mark = when {
-                rms == -1.0 -> "❌"
-                rms == -2.0 -> "❌"
-                ok -> "✅"
-                rms > 100 -> "⚠️"
-                else -> "❌"
+            kotlinx.coroutines.coroutineScope {
+                val toneJob = launch(Dispatchers.IO) {
+                    while (kotlinx.coroutines.currentCoroutineContext().isActive && VirtualMicEngine.isRunning()) {
+                        val sent = runCatching { VirtualMicEngine.feedTestTone(ms = SelfTestTonePlan.TONE_MS) }.getOrDefault(0)
+                        if (sent > 0) toneSamples.addAndGet(sent.toLong())
+                        kotlinx.coroutines.delay(SelfTestTonePlan.PAUSE_MS)
+                    }
+                }
+                try {
+                    VirtualMicEngine.selfTestAll(app, targets.map { it.preset })
+                } finally {
+                    toneJob.cancelAndJoin()
+                }
             }
-            sb.append("$mark ${t.label}：")
-            when {
-                rms == -1.0 -> sb.append("打不开录音端")
-                rms == -2.0 -> sb.append("录音异常")
-                else -> sb.append("RMS=${"%.0f".format(rms)}")
-            }
-            sb.append("\n")
         }
-        sb.append("\n通过 $passCount/${targets.size} 类")
-        if (passCount < targets.size) {
-            sb.append("\n未通过的类别，对应应用会听到原始麦克风。")
-            sb.append("\n（自检由 root 起独立进程读取，和微信/录音机同一视角）")
+        val stage = when {
+            toneSamples.get() <= 0L -> 0
+            result.isEmpty() -> 1
+            else -> 2
         }
-        val out = sb.toString().trim()
-        runCatching {
-            val f = java.io.File(getApplication<Application>().filesDir,
-                                "rvc_selftest.txt")
-            withContext(Dispatchers.IO) { f.writeText(out) }
+        val prefix = if (toneSamples.get() > 0L) "已并发写入 1kHz 测试音 ${toneSamples.get()} samples" else "测试音写入失败"
+        val report = SelfTestReport.fromResults(testTargets, result, stage, prefix)
+        val saved = report.summary
+        withContext(Dispatchers.IO) {
+            runCatching { java.io.File(app.filesDir, "rvc_selftest.txt").writeText(saved) }
         }
-        return out
+        return report
     }
 
     // ---- 【v224 / A3】从 engineInfo 里抽取机器可读字段 ----

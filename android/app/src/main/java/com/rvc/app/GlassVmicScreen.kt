@@ -220,7 +220,7 @@ fun GlassVmicScreen(
                             .background(if (selected) GlassPalette.primarySoft() else GlassPalette.wellBackground())
                             .border(1.dp, if (selected) GlassPalette.Primary else GlassPalette.wellBorder(), GlassPalette.PillShape)
                             .semantics { role = Role.RadioButton; this.selected = selected }
-                            .clickable { vm.setInjectMode(mode) }
+                            .clickable(enabled = !injectOpening) { vm.setInjectMode(mode) }
                             .padding(horizontal = 6.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -383,21 +383,29 @@ fun GlassVmicScreen(
         // ===== 连通性自检（真实 selfTestInject） =====
         GlassEntrance(4) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                var selfTestTxt by remember { mutableStateOf<String?>(null) }
+                var selfTestReport by remember { mutableStateOf<SelfTestReport?>(null) }
                 var selfTestStage by remember { mutableStateOf(0) }
                 var selfTesting by remember { mutableStateOf(false) }
-                val selfPassed = selfTestTxt?.contains("通过") == true ||
-                    selfTestTxt?.contains("PASS", ignoreCase = true) == true
-                val selfFailed = selfTestTxt != null && !selfTesting && !selfPassed
+                val selfPassed = selfTestReport?.isFullPass == true
+                val selfPartial = selfTestReport?.isPartial == true && !selfTesting
+                val selfFailed = selfTestReport?.let { it.isFailure } == true && !selfTesting
                 val reduceMotion = LocalGlassReduceMotion.current
                 val diagClay = GlassPalette.skin == "clay"
 
                 SectionLabel("连通性自检") {
-                    if (selfPassed || selfFailed) {
+                    if (selfPassed || selfPartial || selfFailed) {
                         Spacer(Modifier.weight(1f))
-                        val badgeColor = if (selfPassed) GlassPalette.Ok else GlassPalette.Danger
+                        val badgeColor = when {
+                            selfPassed -> GlassPalette.Ok
+                            selfPartial -> GlassPalette.Warn
+                            else -> GlassPalette.Danger
+                        }
                         Text(
-                            text = if (selfPassed) "PASS · 通过" else "FAIL · 异常",
+                            text = when {
+                                selfPassed -> "PASS · 通过"
+                                selfPartial -> "部分通过 · ${selfTestReport?.passCount}/${selfTestReport?.totalCount}"
+                                else -> "FAIL · 异常"
+                            },
                             fontSize = 10.5.sp,
                             color = badgeColor,
                             fontFamily = FontFamily.Monospace,
@@ -413,6 +421,7 @@ fun GlassVmicScreen(
                 val diagBorder by animateColorAsState(
                     targetValue = when {
                         selfPassed -> GlassPalette.Ok.copy(alpha = if (diagClay) .72f else .55f)
+                        selfPartial -> GlassPalette.Warn.copy(alpha = if (diagClay) .72f else .55f)
                         selfFailed -> GlassPalette.Danger.copy(alpha = if (diagClay) .76f else .60f)
                         diagClay -> Color.Transparent
                         else -> GlassPalette.cardBorder
@@ -509,6 +518,7 @@ fun GlassVmicScreen(
                     val messageColor by animateColorAsState(
                         targetValue = when {
                             selfPassed -> GlassPalette.Ok
+                            selfPartial -> GlassPalette.Warn
                             selfFailed -> GlassPalette.Danger
                             else -> GlassPalette.Ink2
                         },
@@ -516,7 +526,7 @@ fun GlassVmicScreen(
                         label = "self-test-message-color",
                     )
                     Text(
-                        text = selfTestTxt ?: "听到「嘀」即说明整条注入与回环通路畅通。",
+                        text = selfTestReport?.summary ?: "听到「嘀」即说明整条注入与回环通路畅通。",
                         fontSize = 12.5.sp,
                         color = messageColor,
                         modifier = Modifier
@@ -579,24 +589,29 @@ fun GlassVmicScreen(
                             scope.launch(Dispatchers.Main) {
                                 if (!injectRunning) {
                                     selfTestStage = 0
-                                    selfTestTxt = "请先启用注入通道。"
+                                    selfTestReport = SelfTestReport(0, injectTargets.size, "请先启用注入通道。", 0)
                                     return@launch
                                 }
                                 selfTesting = true
                                 selfTestStage = 0
-                                selfTestTxt = "正在执行真实连通性自检…"
-                                selfTestTxt = vm.selfTestInject()
-                                selfTestStage = if (selfTestTxt?.contains("通过") == true ||
-                                    selfTestTxt?.contains("PASS", ignoreCase = true) == true
-                                ) 3 else 0
-                                selfTesting = false
+                                selfTestReport = null
+                                try {
+                                    val report = vm.selfTestInject()
+                                    selfTestReport = report
+                                    selfTestStage = report.stageReached
+                                } catch (t: Throwable) {
+                                    selfTestStage = 0
+                                    selfTestReport = SelfTestReport(0, injectTargets.size, "自检异常：${t.message ?: t.javaClass.simpleName}", 0)
+                                } finally {
+                                    selfTesting = false
+                                }
                             }
                         },
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (selfTesting) "自检中…" else if (selfTestTxt == null) "开始自检" else "重新自检",
+                        text = if (selfTesting) "自检中…" else if (selfTestReport == null) "开始自检" else "重新自检",
                         fontSize = 15.sp,
                         color = selfTestButtonTextColor,
                         fontWeight = FontWeight(600),

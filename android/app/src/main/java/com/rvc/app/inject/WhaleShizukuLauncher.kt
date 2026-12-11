@@ -178,7 +178,7 @@ object WhaleShizukuLauncher : BinderPushPort {
                 killStaleInjector(ctx)
                 main.post { startConnect(ctx) }
             }.start()
-        } else startConnect(ctx)
+        } else main.post { startConnect(ctx) }
     }
 
     /** 上次自启成功过 → 直接自启（省掉等 Shizuku 的 5 s）；不行再回退 Shizuku 用户服务。 */
