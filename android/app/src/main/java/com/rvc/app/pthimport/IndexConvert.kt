@@ -45,17 +45,29 @@ object IndexConvert {
         val work = File(ctx.cacheDir, "indeximport-${System.currentTimeMillis()}")
         try {
             work.mkdirs()
-            targetDir.mkdirs()
             val inIndex = File(work, "in.index")
             ctx.contentResolver.openInputStream(uri)?.use { input ->
                 inIndex.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
             } ?: throw IllegalArgumentException("无法读取所选 .index 文件")
-            val out = File(targetDir, "${vid}_stream_index.bin")
-            val cap = ctx.getSharedPreferences("whalevc", Context.MODE_PRIVATE).getInt(CAP_KEY, CAP_DEFAULT)
-            val info = FaissImport.convert(inIndex, out, cap = cap, maxBytes = memBudget())
-            return Result(info = info, outputFile = out)
+            return convertFile(ctx, inIndex, vid, targetDir)
         } finally {
             runCatching { work.deleteRecursively() }
         }
+    }
+
+    /**
+     * 本地 File 入口（广场下载落盘 .index 直通，关闭 U-04）：不经 content Uri，
+     * 与 Uri 版共用 convertFile 私有实现，cap 读取与 memBudget 不变。
+     * 产物同为 <targetDir>/<vid>_stream_index.bin，不使用外部文件名拼路径。
+     */
+    fun runFile(ctx: Context, indexFile: File, vid: String, targetDir: File): Result =
+        convertFile(ctx, indexFile, vid, targetDir)
+
+    private fun convertFile(ctx: Context, inIndex: File, vid: String, targetDir: File): Result {
+        targetDir.mkdirs()
+        val out = File(targetDir, "${vid}_stream_index.bin")
+        val cap = ctx.getSharedPreferences("whalevc", Context.MODE_PRIVATE).getInt(CAP_KEY, CAP_DEFAULT)
+        val info = FaissImport.convert(inIndex, out, cap = cap, maxBytes = memBudget())
+        return Result(info = info, outputFile = out)
     }
 }
