@@ -103,7 +103,6 @@ class WhaleInjectorService : Binder {
     @Volatile private var scopeAll = false
     /** 自动范围但系统不支持排除规则：M1 不录真麦，此标志只记日志，不改任何录音行为。 */
     @Volatile private var autoNoExclude = false
-    @Volatile private var callingUidNow = -1
     @Volatile private var callerUid = -1
     @Volatile private var phase = "IDLE" // IDLE / WAITING / LIVE
     @Volatile private var lastError = ""
@@ -156,17 +155,16 @@ class WhaleInjectorService : Binder {
     // ------------------------------------------------------------ Binder
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        callingUidNow = Binder.getCallingUid()
+        val callingUidNow = Binder.getCallingUid()
         // 看门狗心跳：App 的任何事务都算；Shizuku 自己（uid 2000/0）的事务不算
         if (if (guardAppUid >= 0) callingUidNow == guardAppUid else callingUidNow >= Process.FIRST_APPLICATION_UID) lastBeatMs = android.os.SystemClock.elapsedRealtime()
         // ⚠️ 必须清掉调用方身份：否则 AudioPolicy 内部 checkCallingOrSelfPermission 查的是
         // App 的 uid（没有 MODIFY_AUDIO_ROUTING），createAudioTrackSource 会直接返回 null。
         val ident = Binder.clearCallingIdentity()
-        try { return transactInner(code, data, reply, flags) } finally { Binder.restoreCallingIdentity(ident) }
+        try { return transactInner(callingUidNow, code, data, reply, flags) } finally { Binder.restoreCallingIdentity(ident) }
     }
 
-    private fun transactInner(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        callerUid = callingUidNow
+    private fun transactInner(callingUidNow: Int, code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         if (code == TX_ARM || code == TX_LIVE_PUSH) {
             val registeredUid = guardAppUid
             if (!LivePushParcelPolicy.allowedCaller(callingUidNow, registeredUid)) {
@@ -267,7 +265,8 @@ class WhaleInjectorService : Binder {
                         1 -> {
                             val pid = data.readInt()
                             val tok = runCatching { data.readStrongBinder() }.getOrNull()
-                            guardAppUid = callerUid
+                            guardAppUid = callingUidNow
+                            callerUid = callingUidNow
                             val visible = WhaleInjectorGuard.appAlive(pid, ctx?.packageName ?: "")
                             if (!visible) slog('W', "看门狗：看不到 App 进程 /proc/$pid（权限或 hidepid），改为只靠令牌死亡与心跳判断")
                             guardAppPid = if (visible) pid else 0
@@ -330,7 +329,7 @@ class WhaleInjectorService : Binder {
 
     @Volatile private var timeoutMs = 60_000L
 
-    /** 建 AudioPolicy + mix 并注册、建注入轨道；成功返回 null。arm 和 cyclePolicy 共用。preset 由 App 侧传入（MIC 默认关，见 §2.3.8），不得在本函数内写死。 */
+    /** 建 AudioPolicy + mix 并注册、建注入轨道；成功返回 null。arm 和 cyclePolicy 共用。preset 由 App 侧传入并遵循用户选择（新配置默认含 MIC=1），不得在本函数内写死。 */
     private fun buildAndRegister(uids: IntArray, c: Context, audioManager: AudioManager, presets: IntArray): String? {
         try {
             val ruleCls = Class.forName("android.media.audiopolicy.AudioMixingRule")
@@ -359,7 +358,7 @@ class WhaleInjectorService : Binder {
                 for (u in uids) ruleB.getMethod("addMixRule", I, Any::class.java).invoke(rb, ruleUid, Integer.valueOf(u))
                 rule = ruleB.getMethod("build").invoke(rb)
             } else {
-                // 自动识别：按录音源接管。preset 列表由 App 侧传入（默认不含 MIC=1，见 §2.3.8）；
+                // 自动识别：按录音源接管。preset 列表由 App 侧传入（新配置默认含 MIC=1）；
                 // 上游写死 intArrayOf(0, 1, 5, 6, 7, 9, 10)，M1 不得照搬。
                 val rulePreset = ruleCls.getField("RULE_MATCH_ATTRIBUTE_CAPTURE_PRESET").getInt(null)
                 val aab = Class.forName("android.media.AudioAttributes\$Builder")
@@ -369,16 +368,15 @@ class WhaleInjectorService : Binder {
                     val attr = aab.getMethod("build").invoke(b)
                     ruleB.getMethod("addMixRule", I, Any::class.java).invoke(rb, rulePreset, attr)
                 }
-                // 排除 shell（我们自己的进程）和 App 调用方，否则会把注入的声音又录回来
-                // M1 注意：没有 ShellAudioRecord.REC_UID（shell 不录真麦），只排除自身 uid 与调用方 uid
+                // M1 shell(uid=2000) 不采集物理麦克风；只排除注册注入的 App 调用方，避免自身回录。
                 val ex = runCatching {
-                    for (u in listOf(Process.myUid(), callerUid).filter { it >= 0 }.distinct())
+                    for (u in WhaleInjectorExclusionPolicy.uids(callerUid))
                         ruleB.getMethod("excludeMixRule", I, Any::class.java).invoke(rb, ruleUid, Integer.valueOf(u))
                 }
                 val built = if (ex.isSuccess) runCatching { ruleB.getMethod("build").invoke(rb) }.getOrNull() else null
                 if (built == null) autoNoExclude = true
                 rule = built ?: buildPresetRuleNoExclude(ruleB, ruleCls, mixCls, presets)
-                slog('I', "自动识别范围：排除规则=${if (autoNoExclude) "不支持" else "已排除 uid ${Process.myUid()},$callerUid"}")
+                slog('I', "自动识别范围：排除规则=${if (autoNoExclude) "不支持" else "已排除 App caller uid=$callerUid"}")
             }
 
             val fmt = AudioFormat.Builder()

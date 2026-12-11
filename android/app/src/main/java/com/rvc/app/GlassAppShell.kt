@@ -156,6 +156,7 @@ fun GlassAppShell(
         IslandStateBus.setCommandHandler { command ->
             when (command) {
                 IslandCommand.ToggleEngine -> vm.setHalActive(!vm.halActive.value)
+                is IslandCommand.SetEarbackEnabled -> vm.setEarbackEnabled(command.enabled)
                 IslandCommand.ToggleBypass -> {
                     val bypass = !IslandStateBus.snapshot.value.bypass
                     IslandStateBus.update { it.copy(bypass = bypass) }
@@ -276,10 +277,18 @@ fun GlassAppShell(
         // frost 才叠三色极光和细颗粒。哑光保持纯底，不能让光穿过软质表面。
         val engineRunning by vm.halActive.collectAsStateWithLifecycle()
         val injectRunning by vm.injectRunning.collectAsStateWithLifecycle()
+        val earbackEnabled by vm.earbackEnabled.collectAsStateWithLifecycle()
         val engineFault = engineRunning && !injectRunning
-        LaunchedEffect(engineRunning, currentRoleId, roles) {
+        LaunchedEffect(engineRunning, currentRoleId, roles, earbackEnabled) {
             val role = roles.firstOrNull { it.modelId == currentRoleId }
-            IslandStateBus.update { it.copy(engineRunning = engineRunning, voiceName = role?.name ?: "待命", voiceRoles = roles.map { r -> r.modelId to r.name }) }
+            IslandStateBus.update {
+                it.copy(
+                    engineRunning = engineRunning,
+                    voiceName = role?.name ?: "待命",
+                    voiceRoles = roles.map { r -> r.modelId to r.name },
+                    earbackEnabled = earbackEnabled,
+                )
+            }
         }
         if (themePhoto == null) {
         when (skin) {

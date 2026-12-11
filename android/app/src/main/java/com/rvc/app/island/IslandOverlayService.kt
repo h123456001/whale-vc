@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.IBinder
 import android.provider.Settings
+import com.rvc.app.AppAudioPreview
+import com.rvc.app.EarbackPolicy
 import com.rvc.app.RvcAudioService
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
@@ -25,7 +27,10 @@ class IslandOverlayService : Service() {
         super.onCreate()
         host = FloatingIslandHost(this)
         val mode = IslandTriggerMode.fromStorage(prefs.getString(KEY_TRIGGER_MODE, null))
-        IslandStateBus.update { it.copy(triggerMode = mode) }
+        val earbackEnabled = getSharedPreferences("rvc_prefs", Context.MODE_PRIVATE)
+            .getBoolean(EarbackPolicy.PREFERENCE_KEY, true)
+        AppAudioPreview.muteLocalPlayback = EarbackPolicy.muteLocalPlayback(earbackEnabled)
+        IslandStateBus.update { it.copy(triggerMode = mode, earbackEnabled = earbackEnabled) }
         scope.launch {
             IslandStateBus.commands.collect { command ->
                 when (command) {
@@ -44,6 +49,13 @@ class IslandOverlayService : Service() {
                     is IslandCommand.SetTriggerMode -> setTriggerMode(command.mode)
                     IslandCommand.ToggleEngine -> if (!IslandStateBus.route(command)) {
                         if (IslandStateBus.snapshot.value.engineRunning) RvcAudioService.stop(this@IslandOverlayService) else RvcAudioService.start(this@IslandOverlayService)
+                    }
+                    is IslandCommand.SetEarbackEnabled -> if (!IslandStateBus.route(command)) {
+                        getSharedPreferences("rvc_prefs", Context.MODE_PRIVATE).edit()
+                            .putBoolean(EarbackPolicy.PREFERENCE_KEY, command.enabled)
+                            .apply()
+                        AppAudioPreview.muteLocalPlayback = !command.enabled
+                        IslandStateBus.update { it.copy(earbackEnabled = command.enabled) }
                     }
                     IslandCommand.ToggleBypass -> if (!IslandStateBus.route(command)) {
                         val bypass = !IslandStateBus.snapshot.value.bypass

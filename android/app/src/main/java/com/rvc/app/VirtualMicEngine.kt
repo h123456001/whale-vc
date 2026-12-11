@@ -87,30 +87,13 @@ class InjectComfortNoise(private val levelDb: Double = -60.0) {
 object VirtualMicEngine {
 
     /**
-     * 目标 App 常见的录音源。
-     *
-     * 【v0.4.14a / P1-F】`defaultOn` 决定「默认要不要覆盖这一类源」。
-     *
-     * 为什么 MIC(1) 默认关掉（这是路线 B 的核心）：
-     *   CAPTURE_PRESET=1 的语义是「哪一类 AudioRecord 能收到注入」，它覆盖的是
-     *   AudioSource.MIC —— 而 MIC 是最"主流"的一类：微信语音、系统录音机、
-     *   大部分第三方录音应用都用它。
-     *
-     *   一旦注册了 preset=1 的 mix，这些 App 的 MIC 采集就全部被我们接管。
-     *   表现就是用户在别的 App 里看到「麦克风被占用」，而我们自己的引擎
-     *   同时也在持有真实麦克风（AppAudioPreview 用 VOICE_RECOGNITION 采集）。
-     *
-     *   真机证据（本机 dumpsys audio，11:31:27）：
-     *     registerAudioPolicy ... Mix:0..5-Typ:r-Rul:2   ← 6 条 CAPTURE_PRESET
-     *   其中包含 preset=1。
-     *
-     *   注意：**这不是说 6 条 mix 会阻塞别人拿 MIC**（早前实测搜狗录音
-     *   `not silenced`，已自我推翻）。真正的问题是「覆盖范围」而不是「独占」：
-     *   我们抢的是数据源，不是硬件。默认不覆盖 MIC，等于默认不动最主流的
-     *   那一类 App，把影响面压到最小；需要时用户可以在界面勾回来。
+     * 目标 App 常见的录音源。`defaultOn` 决定未保存 `vm_inject_targets` 的新配置默认覆盖范围。
+     * M1 每条 CAPTURE_PRESET mix 只接管匹配该录音源的目标；默认包含 MIC(1)，让微信语音、
+     * 系统录音机及其他使用 AudioSource.MIC 的应用也能收到变声。已存在的 prefs 集合代表
+     * 用户手动选择，读取时原样保留，不因默认集合变化而覆盖。
      */
     enum class Target(val preset: Int, val label: String, val defaultOn: Boolean) {
-        MIC(1, "普通麦克风（微信语音/录音机，冲突面最大）", false),
+        MIC(1, "普通麦克风（微信语音/录音机）", true),
         VOICE_RECOGNITION(6, "语音识别（多数游戏/语音助手）", true),
         VOICE_COMMUNICATION(7, "语音通话（电话/会议）", true),
         UNPROCESSED(9, "原始未处理", true),
@@ -118,7 +101,7 @@ object VirtualMicEngine {
         VOICE_PERFORMANCE(10, "演出录音", true),
     }
 
-    /** 默认覆盖的目标集合（MIC 除外）。 */
+    /** 默认覆盖的目标集合（含 MIC，覆盖全部 6 类常见录音源）。 */
     val DEFAULT_TARGETS: List<Target> = Target.entries.filter { it.defaultOn }
 
     private const val RULE_MATCH_CAPTURE_PRESET = 0x2
@@ -374,11 +357,8 @@ object VirtualMicEngine {
     }
 
     /**
-     * 生成传给 helper 的 preset 列表。
-     *
-     * 【v0.4.14a / P1-F】兜底值不能再是 `1,6,7,9,5,10` —— 那是"全开"，
-     * 包含 preset=1(MIC)。空列表走兜底时会静默把 MIC 重新覆盖上。
-     * 正确做法是退回 [DEFAULT_TARGETS]（不含 MIC）。
+     * 生成传给 helper 的 preset 列表。新配置默认覆盖全部六类（含 MIC）；
+     * 用户已保存的非空选择由调用方原样传入。空集合沿用兼容兜底 DEFAULT_TARGETS。
      */
     private fun presetList(targets: List<Target>): String {
         val effective = targets.ifEmpty { DEFAULT_TARGETS }

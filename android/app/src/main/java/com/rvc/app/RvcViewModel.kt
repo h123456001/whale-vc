@@ -47,6 +47,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         }
         core.prefs.edit().putBoolean("engine_onnx", true).apply()
         VirtualMicEngine.currentMode = runCatching { InjectMode.valueOf(core.prefs.getString("vm_inject_mode", "SHIZUKU") ?: "SHIZUKU") }.getOrDefault(InjectMode.SHIZUKU)
+        AppAudioPreview.muteLocalPlayback = !core.prefs.getBoolean(EarbackPolicy.PREFERENCE_KEY, EarbackPolicy.DEFAULT_ENABLED)
     }
 
     private val _glassSkin = MutableStateFlow(
@@ -1213,23 +1214,48 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         debugLog("[lifecycle] onStart → 不重建引擎（后台未中断）")
     }
 
-    /** App 内麦克风试听开关。只使用应用权限与私有文件，不要求 root/HAL。 */
+    private var voiceStartJob: kotlinx.coroutines.Job? = null
+    private var voiceStopJob: kotlinx.coroutines.Job? = null
+
+    /** 先启动本机变声，再按当前模式和授权状态自动建立注入。 */
     fun setHalActive(active: Boolean) {
           RvcDiagnostics.record("ViewModel.setHalActive active=$active")
         // 【v0.3.6 边界修复】用户主动停止变声时，必须清掉"因后台挂起"的标记。
-        // 否则：切后台(挂起=true) → 用户主动停止 → 回前台 → resumeFromBackground()
-        // 会把用户刚关掉的变声又偷偷打开。这是很典型的"App 自己做主"体验事故。
         if (!active) suspendedByBackground = false
-        if (active == AppAudioPreview.isRunning()) {
+        val voiceIsRunning = AppAudioPreview.isRunning()
+        if (active && voiceStartJob?.isActive == true) return
+        val pendingStart = if (!active) voiceStartJob?.takeIf { it.isActive } else null
+        val pendingInjection = if (!active) oneTapInjectionJob?.takeIf { it.isActive } else null
+        if (!active) {
+            voiceStartJob?.cancel()
+            voiceStartJob = null
+            oneTapInjectionJob?.cancel()
+            oneTapInjectionJob = null
+            injectWatchdog?.cancel()
+            injectWatchdog = null
+            injectReqSeq.invalidateAll()
+        }
+        val injectionBusy = _injectRunning.value || _injectOpening.value || VirtualMicEngine.isRunning()
+        if (active == voiceIsRunning && (active || !injectionBusy) &&
+            pendingStart == null && pendingInjection == null && voiceStopJob?.isActive != true) {
             _halActive.value = active
             return
         }
-        viewModelScope.launch {
+        if (!active && voiceStopJob?.isActive == true) return
+        val pendingStop = if (active) voiceStopJob?.takeIf { it.isActive } else null
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            if (active) {
+                pendingStop?.join()
+            } else {
+                pendingStart?.join()
+                pendingInjection?.join()
+            }
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
             if (!active) {
                 // 【第 10 轮收口】在停机分支入口捕获世代，预先算好 UI 文案；
                 // 所有破坏性 teardown 与快照写入由 lifecycleLock 统一串行化。
                 val stopGen = StatusSnapshot.currentGeneration()
-                val injectWasOn = VirtualMicEngine.isRunning()
+                val injectWasOn = _injectRunning.value || _injectOpening.value || VirtualMicEngine.isRunning()
                 val noticeMsg = if (injectWasOn) {
                     "变声已停止，注入通道同时关闭（否则对方会听到静音），麦克风已释放"
                 } else {
@@ -1241,7 +1267,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                         // lifecycleLock 临界区内。若新启动先推进世代，此块整体不执行；
                         // 若本停机先获锁，新启动只能等全部清理副作用结束再继续。
                         stopArbiter()
-                        if (injectWasOn) runCatching { VirtualMicEngine.release(getApplication()) }
+                        runCatching { VirtualMicEngine.release(getApplication()) }
                         runCatching { AppAudioPreview.stop() }
                         runCatching { RvcAudioService.stop(getApplication()) }
                         runCatching {
@@ -1256,10 +1282,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                 // 过期停机整体跳过时，绝不让旧协程清新会话 UI 状态。
                 if (teardownRan) {
                     _halActive.value = false
-                    if (injectWasOn) {
-                        _injectRunning.value = false
-                        _injectOpening.value = false
-                    }
+                    _injectRunning.value = false
+                    _injectOpening.value = false
                     _notice.value = noticeMsg
                 }
                 return@launch
@@ -1318,11 +1342,97 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 "引擎启动失败：${_engineDetail.value}"
             }
-            if (alive) startArbiter()
+            if (alive) {
+                startArbiter()
+                oneTapInjectionJob?.cancel()
+                oneTapInjectionJob = viewModelScope.launch {
+                    try {
+                        startOneTapInjectionIfNeeded()
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (t: Throwable) {
+                        // 自动注入是可选路径：任何探测/后端异常都不能中断已启动的本机变声。
+                        debugLog("[一键变声] 自动注入异常，本机试听继续：${t.message ?: t.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+        if (active) {
+            voiceStartJob = job
+        } else {
+            voiceStopJob = job
+        }
+        job.invokeOnCompletion {
+            if (active) {
+                if (voiceStartJob === job) voiceStartJob = null
+            } else if (voiceStopJob === job) {
+                voiceStopJob = null
+            }
+        }
+        job.start()
+    }
+
+    private var oneTapInjectionJob: kotlinx.coroutines.Job? = null
+
+    /** 本机音频启动后才尝试注入；注入失败仍保留本机耳返。 */
+    private suspend fun startOneTapInjectionIfNeeded() {
+        val app = getApplication<Application>()
+        val mode = _injectMode.value
+        if (mode == InjectMode.NORMAL || !AppAudioPreview.isRunning() || _injectOpening.value || _injectRunning.value) return
+
+        val shizukuReady = mode == InjectMode.SHIZUKU &&
+            WhaleShizukuLauncher.shizukuPermitted(app) && WhaleShizukuLauncher.gateBlockedReason(app) == null
+        val rootAvailable = if (mode == InjectMode.ROOT || (mode == InjectMode.SHIZUKU && !shizukuReady)) {
+            withContext(Dispatchers.IO) { DeviceGuard.rootType() !in setOf("none", "检测失败", "检测中") }
+        } else false
+        if (!AppAudioPreview.isRunning() || !kotlinx.coroutines.currentCoroutineContext().isActive ||
+            _injectMode.value != mode || _injectOpening.value || _injectRunning.value) return
+
+        when (OneTapVoiceInjectionPolicy.decide(mode, shizukuReady, rootAvailable)) {
+            OneTapVoiceInjectionPolicy.Action.NONE,
+            OneTapVoiceInjectionPolicy.Action.LOCAL_ONLY -> Unit
+            OneTapVoiceInjectionPolicy.Action.START_SHIZUKU,
+            OneTapVoiceInjectionPolicy.Action.START_ROOT -> {
+                val error = setInjectRunning(true)
+                if (error != null) debugLog("[一键变声] 注入未启动，继续本机试听：$error")
+            }
+            OneTapVoiceInjectionPolicy.Action.SWITCH_TO_ROOT -> {
+                _notice.value = "Shizuku 未就绪，检测到 Root，正在切换 Root 注入；本机试听不中断"
+                if (switchToRootForOneTap(app) && AppAudioPreview.isRunning()) {
+                    val error = setInjectRunning(true)
+                    if (error != null) debugLog("[一键变声] Root 注入未启动，继续本机试听：$error")
+                }
+            }
         }
     }
 
-    /** 手动选择本机 SoC(设置页弹窗)。null = 恢复自动检测。 */
+    private suspend fun switchToRootForOneTap(app: Application): Boolean {
+        if (_injectMode.value != InjectMode.SHIZUKU || _injectOpening.value || _injectRunning.value ||
+            VirtualMicEngine.isRunning() || !AppAudioPreview.isRunning()) return false
+        injectWatchdog?.cancel()
+        injectWatchdog = null
+        injectReqSeq.invalidateAll()
+        _injectOpening.value = true
+        return try {
+            withContext(Dispatchers.IO) {
+                VirtualMicEngine.release(app)
+                WhaleShizukuLauncher.resetBackend(app)
+            }
+            if (!AppAudioPreview.isRunning() || _injectMode.value != InjectMode.SHIZUKU) return false
+            VirtualMicEngine.currentMode = InjectMode.ROOT
+            _injectMode.value = InjectMode.ROOT
+            core.prefs.edit().putString("vm_inject_mode", InjectMode.ROOT.name).apply()
+            _injectRunning.value = false
+            true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (t: Throwable) {
+            _notice.value = "Root 自动切换失败，本机耳返仍可使用：${t.message ?: t.javaClass.simpleName}"
+            false
+        } finally {
+            _injectOpening.value = false
+        }
+    }
 
     /** 手动选择本机 SoC(设置页弹窗)。null = 恢复自动检测。 */
     fun setSocOverride(soc: String?) {
@@ -2226,14 +2336,25 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.getOrElse { "对拍结果解析失败: $it\n${raw.take(600)}" }
 
-    // 【v229 / E4-3】输出静音自检开关（Debug 页控制）。
-    private val _mutePlayback = MutableStateFlow(false)
+    // 耳返监听的显式语义：开 = 本地播放不静音；设置持久化到 rvc_prefs。
+    private val _earbackEnabled = MutableStateFlow(
+        core.prefs.getBoolean(EarbackPolicy.PREFERENCE_KEY, EarbackPolicy.DEFAULT_ENABLED)
+    )
+    val earbackEnabled: StateFlow<Boolean> = _earbackEnabled.asStateFlow()
+    private val _mutePlayback = MutableStateFlow(EarbackPolicy.muteLocalPlayback(_earbackEnabled.value))
     val mutePlayback: StateFlow<Boolean> = _mutePlayback.asStateFlow()
 
     fun setMutePlayback(on: Boolean) {
         _mutePlayback.value = on
+        val earbackEnabled = EarbackPolicy.earbackEnabled(on)
+        _earbackEnabled.value = earbackEnabled
+        core.prefs.edit().putBoolean(EarbackPolicy.PREFERENCE_KEY, earbackEnabled).apply()
         AppAudioPreview.muteLocalPlayback = on
-        debugLog("[E4-3] 输出静音自检 = $on（引擎照常推理与注入，只是不外放）")
+        debugLog("[E4-3] 耳返监听 = ${if (earbackEnabled) "开" else "关"}（引擎照常推理与注入）")
+    }
+
+    fun setEarbackEnabled(enabled: Boolean) {
+        setMutePlayback(EarbackPolicy.muteLocalPlayback(enabled))
     }
 
     /** 用内置样本跑 A/B。 */
@@ -2993,11 +3114,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     // ============================================================
 
     /**
-     * 「空选择」时的兜底集合。
-     *
-     * 【v0.4.14a / P1-F】不能退回"全开"—— 那会把 MIC 又带回来，
-     * 用户明明取消勾选 MIC，一旦注入目标集合为空却被兜底成全开，
-     * 等于静默地把最冲突的那一类源重新覆盖上。兜底只给默认开启的几类。
+     * 「空选择」时的兼容兜底集合；新配置默认覆盖六类录音源（含 MIC）。
+     * 非空的已保存集合仍按用户手动选择读取，不因默认集合变化而覆盖。
      */
     private val FALLBACK_TARGETS: List<VirtualMicEngine.Target> =
         VirtualMicEngine.DEFAULT_TARGETS
@@ -3011,12 +3129,8 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     val captureDeviceId: StateFlow<Int> = _captureDeviceId.asStateFlow()
 
     private val _injectTargets = MutableStateFlow(
-        // 【v0.4.14a / P1-F】默认只覆盖非 MIC 源，见 Target.defaultOn 的说明。
-        //   MIC(1) 冲突面最大（微信语音/系统录音机都用它），默认不动。
-        //   CAPTURE_PRESET 必须与目标 App 的 AudioSource 严格一致，
-        //   少开一类就等于那一类应用读不到注入 —— 所以默认值的选择是
-        //   「冲突面」与「覆盖面」之间的权衡，而不是"越多越好"。
-        //   用户若需要覆盖 MIC，在声卡页手动勾选，会写进 prefs 持久化。
+        // 新配置默认覆盖全部 6 类录音源（含 MIC）。
+        // 已保存的集合优先使用，保留用户在声卡页手动勾选的偏好。
         (core.prefs.getStringSet("vm_inject_targets", null)
             ?: VirtualMicEngine.DEFAULT_TARGETS.map { it.name }.toSet())
             .mapNotNull { n -> VirtualMicEngine.Target.entries.firstOrNull { it.name == n } }
@@ -3159,6 +3273,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
             _injectOpening.value = false
             return "注入通道已关闭，目标应用恢复原始麦克风"
         }
+        if (_injectRunning.value || VirtualMicEngine.isRunning()) return null
         // 【v0.3.6 关键修复：注入必须有音源，否则目标 App 听到的是静音】
         //
         // 注入通道是**替换语义**（AudioPolicy 把目标 App 的录音源换成我们的
@@ -3196,6 +3311,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
                     "请在「模型」页确认已选好模型。"
             }
         }
+        if (_injectRunning.value || VirtualMicEngine.isRunning()) return null
         if (_injectOpening.value) return "注入通道正在建立，请稍候"
         // 【v0.3.6】注入开启后不可能处于"后台挂起"状态 —— 清掉标记，
         // 避免回前台时 resumeFromBackground 又走一遍启动流程（重复创建引擎）。
