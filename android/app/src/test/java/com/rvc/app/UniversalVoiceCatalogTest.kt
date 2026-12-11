@@ -209,6 +209,22 @@ class UniversalVoiceCatalogTest {
         assertEquals(1, rejectedIds(JSONObject().put("license", "CC BY-NC 4.0")).size)
         assertEquals(1, rejectedIds(JSONObject().put("license", "MIT（仅供研究使用）")).size)
         assertFalse(UniversalVoiceCatalog.isCommerciallyUsable("CC BY-NC 4.0"))
+        val allowed = listOf(
+            "Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "CC-BY-4.0",
+            "ISC", "Unlicense", "GPL-3.0", "GPL-3.0-only", "LGPL-3.0",
+        )
+        for (license in allowed) {
+            assertTrue(license, singleEntry(JSONObject().put("license", "  ${license.lowercase()}  ")).canOneTapDownload)
+        }
+        val denied = listOf(
+            "Research Only", "unknown", "Custom commercial license", "Apache-2.0 OR MIT",
+            "MIT research", "MIT non-commercial", "MIT noncommercial", "MIT 仅供测试", "MIT 非商业",
+        )
+        for (license in denied) {
+            assertFalse(license, UniversalVoiceCatalog.isCommerciallyUsable(license))
+            assertFalse(license, singleEntry().copy(license = license).canOneTapDownload)
+            assertEquals(license, 1, rejectedIds(JSONObject().put("license", license)).size)
+        }
         assertTrue(UniversalVoiceCatalog.isCommerciallyUsable("MIT"))
         assertFalse(UniversalVoiceCatalog.hasMeaningfulLicense("unknown"))
         assertTrue(UniversalVoiceCatalog.hasMeaningfulLicense("Apache-2.0"))
