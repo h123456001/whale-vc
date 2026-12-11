@@ -3,7 +3,7 @@ package com.rvc.app
 /**
  * RNNoise 轻量降噪（Xiph v0.2 移植，Clarifae 后端同源）。
  *
- * 链路位置：麦克风输入 → RNNoise(轻降噪) → RVC(HTP) → 机架(Echidna)。
+ * 链路位置：麦克风输入 → RNNoise(轻降噪) → RVC(HTP) → WhaleVC 自研 DSP 机架。
  * 固定 48kHz mono float 处理；采样率不匹配由调用侧重采样。
  * 每块处理 480 样本（10ms），CPU <2ms/块，零模型依赖（权重编译进 so）。
  *

@@ -27,7 +27,7 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 
 /**
- * 机架页：效果器链（Echidna DSP 移植）。
+ * 机架页：WhaleVC 自研 C++17 效果器链。
  *
  * 链路：麦克风 → [机架: 门→EQ→压缩] → RVC 变声 → [机架后级] → 输出。
  * 参数改动即时生效（重建设备引擎），下次开启试听即应用。

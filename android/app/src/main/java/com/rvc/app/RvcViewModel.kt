@@ -2768,7 +2768,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     private val _debugBrightness = MutableStateFlow(0)
     val debugBrightness: StateFlow<Int> = _debugBrightness.asStateFlow()
 
-    // ---------------- 效果机架（Echidna DSP 移植）----------------
+    // ---------------- 效果机架（WhaleVC 自研 C++17 DSP）----------------
     // 参数即时写 prefs；引擎在下一次 AppAudioPreview.start 时用 JSON 重建。
     private val _rackEnabled = MutableStateFlow(core.prefs.getBoolean("rack_enabled", false))
     val rackEnabled: StateFlow<Boolean> = _rackEnabled.asStateFlow()
@@ -2816,7 +2816,7 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
     fun setHighpassOn(v: Boolean) { _highpassOn.value = v; core.prefs.edit().putBoolean("rack_hpf_on", v).apply(); onParamsChanged() }
     fun setHighpassHz(v: Float) { _highpassHz.value = v; core.prefs.edit().putFloat("rack_hpf_hz", v).apply() }
 
-    /** 当前机架参数 → echidna JSON 预设（供 AppAudioPreview 建引擎）。 */
+    /** 当前机架参数 → 兼容 EchidnaRack JSON 预设（供 AppAudioPreview 建引擎）。 */
     fun rackJson(): String? {
         if (!_rackEnabled.value) return null
         val p = EchidnaRack.Params(
@@ -3317,6 +3317,9 @@ class RvcViewModel(application: Application) : AndroidViewModel(application) {
         // 避免回前台时 resumeFromBackground 又走一遍启动流程（重复创建引擎）。
         suspendedByBackground = false
         if (_injectMode.value == InjectMode.NORMAL) return "普通模式不建立注入通道"
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+            throw kotlinx.coroutines.CancellationException("Injection start cancelled")
+        }
         _injectOpening.value = true
         _notice.value = "正在建立注入通道…"
         openInjectAsync()

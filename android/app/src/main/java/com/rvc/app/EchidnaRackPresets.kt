@@ -7,10 +7,10 @@ package com.rvc.app
 import kotlin.math.pow
 
 /**
- * Validated broadcast-ready Echidna presets. Estimated aggregate linear gain is capped at 2x.
+ * WhaleVC 自研 DSP 机架预设；总线性增益估算上限为 2 倍。
  *
  * v0.9.0 文案诚实化（任务书 PR #77 §交付1.1）：
- *   `EchidnaRack` 只有门 / 5 段 EQ / 压缩 / 高通，**没有混响模块**。旧名「K 歌空间感」
+ *   `EchidnaRack` 是兼容 Kotlin 包装类名，底层为 WhaleVC 自研实现；机架只有门 / 5 段 EQ / 压缩 / 高通，**没有混响模块**。旧名「K 歌空间感」
  *   会让用户以为点了就有 KTV 混响，属于误导。现改名为「人声增亮」，副标题明确写出
  *   「空间感预设 · 无真实混响」——做到既不否认听感，也不承诺不存在的效果。
  */

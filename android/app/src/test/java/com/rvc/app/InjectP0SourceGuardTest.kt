@@ -51,12 +51,80 @@ class InjectP0SourceGuardTest {
         assertTrue(ui.contains("clickable(enabled = !injectOpening)"))
     }
 
-    @Test fun rootHelperLifecycleLockRunsInsideBackgroundThread() {
+    @Test fun rootHelperPendingStartIsInvalidatedBeforeLifecycleOwnerAcquisition() {
         val src = source("com/rvc/app/VirtualMicEngine.kt")
         val body = src.substringAfter("fun startHelper(").substringBefore("/** Shizuku shell 注入入口")
         val thread = body.indexOf("Thread({")
-        val lock = body.indexOf("synchronized(lifecycleCleanupLock)")
-        assertTrue(thread >= 0 && lock > thread)
+        val reserved = body.indexOf("helperStartRequests.reserve()")
+        val worker = body.substringAfter("Thread({")
+        assertTrue(reserved >= 0 && thread > reserved)
+        assertTrue(worker.contains("synchronized(lifecycleCleanupLock)"))
+        assertTrue(worker.indexOf("helperStartRequests.isCurrent(startRequest)") < worker.indexOf("life.beginAfterCleanup"))
+
+        val lockStart = body.indexOf("helperStartRequests.runIfCurrent(startRequest, lifecycleCleanupLock)")
+        val shellLaunch = body.indexOf("suExec(su, launch.command(")
+        val handshake = body.indexOf("launch.hasPid()")
+        assertTrue(lockStart >= 0 && shellLaunch > lockStart && handshake > shellLaunch)
+        assertTrue(body.indexOf("stageAssets(ctx)") in 0 until lockStart)
+        assertTrue(body.contains("exec /system/bin/app_process"))
+        assertTrue(body.contains("launch.preparedCommand()"))
+        assertTrue(body.contains("startLaunch?.isPrepared()"))
+        assertTrue(body.contains("fun cancelStart("))
+        val terminallyFinished = body.substringAfter("} finally {").substringBefore("}, \"vmic-start\")")
+        assertTrue(terminallyFinished.contains("finishStart(gen, ticket, ok, err, cancelled, onState)"))
+        assertTrue(terminallyFinished.contains("pendingSocket?.close()"))
+        val cancellation = body.substringAfter("fun cancelStart(").substringBefore("\n            try {")
+        assertFalse(cancellation.contains("finishStart("))
+
+        val helper = source("com/rvc/app/HelperGen.kt")
+        val launch = helper.substringAfter("class RootHelperLaunch(").substringBefore("/** Request sequence")
+        assertTrue(launch.indexOf("preparedCommand()") < launch.indexOf("isPrepared()"))
+        assertTrue(launch.contains("permissionCheck()"))
+        assertTrue(launch.contains("stopCommand()"))
+        assertTrue(launch.contains("fun revokeCommand()"))
+        val cleanup = src.substringAfter("private fun cleanupDetached(").substringBefore("fun release(")
+        assertTrue(cleanup.contains("rootHelperLaunch?.takeIf { it.generation == gen }"))
+        assertTrue(cleanup.contains("if (launch != null && rootHelperLaunch === launch)"))
+        val rootRevoke = cleanup.indexOf("(launch?.revokeCommand()")
+        val stopTouch = cleanup.indexOf("touch '${'$'}helperDir/stop'")
+        assertTrue(rootRevoke >= 0 && stopTouch > rootRevoke)
+
+        val gate = HelperStartRequestGate()
+        val lifecycleLock = Any()
+        val request = gate.reserve()
+        val sideEffectEntered = java.util.concurrent.CountDownLatch(1)
+        val allowSideEffectExit = java.util.concurrent.CountDownLatch(1)
+        val stopAttempting = java.util.concurrent.CountDownLatch(1)
+        val launchResult = java.util.concurrent.atomic.AtomicBoolean(false)
+        val stopFinished = java.util.concurrent.CountDownLatch(1)
+        val launcher = Thread {
+            launchResult.set(gate.runIfCurrent(request, lifecycleLock) {
+                sideEffectEntered.countDown()
+                allowSideEffectExit.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                true
+            })
+        }
+        launcher.start()
+        assertTrue(sideEffectEntered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        val stopper = Thread {
+            stopAttempting.countDown()
+            synchronized(lifecycleLock) { gate.invalidateAll() }
+            stopFinished.countDown()
+        }
+        stopper.start()
+        assertTrue(stopAttempting.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        val blockedDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
+        while (stopper.state != Thread.State.BLOCKED && stopFinished.count != 0L && System.nanoTime() < blockedDeadline) {
+            Thread.yield()
+        }
+        val observedStopperState = stopper.state
+        allowSideEffectExit.countDown()
+        assertEquals("release must block behind the in-flight launch", Thread.State.BLOCKED, observedStopperState)
+        launcher.join(2000)
+        stopper.join(2000)
+        assertTrue(launchResult.get())
+        assertTrue(stopFinished.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertFalse(gate.isCurrent(request))
     }
 
     @Test fun shizukuStartThreadCatchesThrowableAndCompletesFailureCallback() {

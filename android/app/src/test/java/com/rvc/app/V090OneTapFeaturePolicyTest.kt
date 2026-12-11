@@ -56,6 +56,37 @@ class V090OneTapFeaturePolicyTest {
         assertTrue(viewModel.contains("if (_injectRunning.value || VirtualMicEngine.isRunning()) return null"))
         assertTrue(viewModel.contains("start = kotlinx.coroutines.CoroutineStart.LAZY"))
         assertTrue(startup.contains("VirtualMicEngine.release(getApplication())"))
+
+        val startRequests = HelperStartRequestGate()
+        val pending = startRequests.reserve()
+        assertTrue(startRequests.isCurrent(pending))
+        startRequests.invalidateAll()
+        assertFalse(startRequests.isCurrent(pending))
+        val replacement = startRequests.reserve()
+        assertTrue(startRequests.isCurrent(replacement))
+
+        val engine = source("com/rvc/app/VirtualMicEngine.kt")
+        val rootStart = engine.substringAfter("fun startHelper(").substringBefore("/** Shizuku shell 注入入口")
+        val reserveUnderLock = "val startRequest = synchronized(lifecycleCleanupLock) { helperStartRequests.reserve() }"
+        assertTrue(rootStart.contains(reserveUnderLock))
+        val rootLifecycle = rootStart.substringAfter("val startSession = runCatching {").substringBefore("}.getOrElse")
+        assertTrue(rootLifecycle.contains("synchronized(lifecycleCleanupLock)"))
+        assertTrue(rootLifecycle.indexOf("helperStartRequests.isCurrent(startRequest)") < rootLifecycle.indexOf("life.beginAfterCleanup"))
+        assertTrue("Root fork must be serialized with release", rootStart.contains("helperStartRequests.runIfCurrent(startRequest, lifecycleCleanupLock)"))
+        assertTrue("Cancellation must pass through the one-shot terminal callback", rootStart.contains("fun cancelStart("))
+
+        val release = engine.substringAfter("fun release(ctx: Context? = null)")
+            .substringBefore("fun releaseIfOwner(")
+        val releaseLifecycle = release.substringAfter("val g = synchronized(lifecycleCleanupLock) {").substringBefore("\n        if (g == 0)")
+        assertTrue(releaseLifecycle.indexOf("helperStartRequests.invalidateAll()") < releaseLifecycle.indexOf("val cur = synchronized(this)"))
+
+        val shizukuStart = engine.substringAfter("fun startShizuku(").substringBefore("/** 同步版")
+        assertTrue(shizukuStart.contains(reserveUnderLock))
+        val shizukuLifecycle = shizukuStart.substringAfter("gen = synchronized(lifecycleCleanupLock) {").substringBefore("\n            if (gen == 0)")
+        assertTrue(shizukuLifecycle.indexOf("helperStartRequests.isCurrent(startRequest)") < shizukuLifecycle.indexOf("life.beginAfterCleanup"))
+        val setInject = viewModel.substringAfter("suspend fun setInjectRunning(on: Boolean)")
+            .substringBefore("/** 关闭变声前必须先判断")
+        assertTrue(setInject.contains("currentCoroutineContext().isActive"))
     }
 
     @Test fun earbackEnabledIsTheInverseOfMuteLocalPlayback() {

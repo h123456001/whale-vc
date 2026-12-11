@@ -205,15 +205,68 @@ enum class StartOutcome {
     SUPPRESSED,
 }
 
-/**
- * 注入建立请求的序号闸门（ViewModel 侧使用）。
- *
- * 为什么需要：`openInjectAsync` 会被连续调用（用户连点 / 切 target 热重建 /
- * 看门狗重启）。旧实现在回调里无条件下写 UI 状态，于是被取代的旧请求若晚一步
- * 回调，会把新请求的"正在建立"覆盖成"创建失败"——用户看到失败，实际正在成功。
- *
- * 用法：发起时 `val t = next()`，回调时 `if (!isLatest(t)) return`。
- */
+/** Serialize backend-start requests with release() before worker threads acquire an owner. */
+class HelperStartRequestGate {
+    private val seq = AtomicInteger(0)
+
+    /** Reserve the newest backend-start request before its worker thread is scheduled. */
+    fun reserve(): Int = seq.incrementAndGet()
+
+    /** A stop invalidates every start that has not acquired the lifecycle owner yet. */
+    fun invalidateAll(): Int = seq.incrementAndGet()
+
+    fun isCurrent(request: Int): Boolean = request != 0 && request == seq.get()
+
+    /** Serialize an external start side effect with release() invalidating the request. */
+    fun runIfCurrent(request: Int, lifecycleLock: Any, action: () -> Boolean): Boolean =
+        synchronized(lifecycleLock) { isCurrent(request) && action() }
+}
+
+/** Tracks the root shell before it execs the helper; cancellation also covers a delayed su. */
+class RootHelperLaunch(directory: java.io.File, val generation: Int) {
+    private val permit = java.io.File.createTempFile("root-launch-", ".permit", directory)
+    private val pidFile = java.io.File(permit.path + ".pid").apply {
+        check(createNewFile() || isFile) { "无法创建 Root helper PID 文件" }
+    }
+    private val token = permit.name
+
+    private fun quoted(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
+    private fun shellPath(file: java.io.File): String = quoted(file.absolutePath.replace(java.io.File.separatorChar, '/'))
+
+    /** Publish the shell PID before checking permission, then keep that PID through exec. */
+    fun command(body: String): String =
+        "echo ${'$'}${'$'} > ${shellPath(pidFile)} || exit 125; " +
+            "export VMIC_LAUNCH_TOKEN=${quoted(token)}; " + permissionCheck() + body
+
+    fun permissionCheck(): String = "[ -f ${shellPath(permit)} ] || exit 125; "
+
+    fun hasPid(): Boolean = readPidState().substringBefore(' ').toIntOrNull()?.let { it > 0 } == true
+
+    fun preparedCommand(): String = "echo \"${'$'}${'$'} ready\" > ${shellPath(pidFile)} || exit 125; "
+
+    fun isPrepared(): Boolean = readPidState().endsWith(" ready")
+
+    private fun readPidState(): String = if (pidFile.isFile) pidFile.readText().trim() else ""
+
+    /** Remove the app-side permission; root cleanup retries this if unlink fails. */
+    fun cancel(): Boolean = !permit.exists() || permit.delete()
+
+    /** Root-side backstop for a failed app-side unlink, then stop only this launch's PID. */
+    fun revokeCommand(): String = "rm -f ${shellPath(permit)}; " + stopCommand()
+
+    /** Match this launch's shell argument or exec environment before killing the recorded PID. */
+    fun stopCommand(): String =
+        "read p phase < ${shellPath(pidFile)} 2>/dev/null; " +
+            "case \"${'$'}p\" in ''|*[!0-9]*) ;; *) " +
+            "c=${'$'}(tr '\\0' ' ' < /proc/${'$'}p/cmdline 2>/dev/null); " +
+            "case \"${'$'}c\" in *${shellPath(permit)}*) kill -9 ${'$'}p 2>/dev/null;; *) " +
+            "if tr '\\0' '\\n' < /proc/${'$'}p/environ 2>/dev/null | " +
+            "grep -Fx ${quoted("VMIC_LAUNCH_TOKEN=$token")} >/dev/null; then kill -9 ${'$'}p 2>/dev/null; fi;; esac;; esac; "
+
+    fun removePidFile() { pidFile.delete() }
+}
+
+/** Request sequence used by the ViewModel to ignore stale async callbacks. */
 class RequestSeq {
     private val seq = AtomicInteger(0)
 
