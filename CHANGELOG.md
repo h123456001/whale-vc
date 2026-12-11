@@ -9,11 +9,11 @@
 
 ## [0.9.0] - 2026-12-11
 
-> **正式发布版本。** `versionCode=257`，`versionName=0.9.0`。PR #79–#82 已合入 main；本节记录正式版本范围。APK 签名、精确体积、SHA-256 与 OTA 元数据以 v0.9.0 GitHub Release / `update.json` 的实测值为准。代码已合入不等于所有设备行为均通过真机验证；下文继续标注实验中或待真机验证的项目。
+> **正式发布版本。** `versionCode=257`，`versionName=0.9.0`。PR #79–#82 已合入 main。官方签名 `app-release.apk` 实测 **19,795,483 B = 18.88 MiB**，SHA-256 `1b2dbf8692f1fa0d7a30d48eaa0583fc305dc28224d92b657a0bb2639c036343`；Release 与 OTA 元数据均由云端工作流生成并核验。代码已合入不等于所有设备行为均通过真机验证；下文继续标注实验中或待真机验证的项目。
 
 ### 原生 DSP 机架与非商用依赖移除（PR #79）
 - 自研 C++17 Whale DSP 机架（WhaleRack）已落地：`whale_dsp_rack.hpp` 编译为 `libwhale_dsp.so`，噪声门（阈值 −50 dB）/ 5 段 EQ（120 / 400 / 1000 / 3000 / 8000 Hz，Q 0.9）/ 高通（80 Hz）/ 压缩（阈值 −24 dB，ratio 3.0）/ 16 线 FDN 混响（wet 0.12），逐样本原地处理；**混响默认关闭**，6 个预设均不启用混响；Galactic 仅为混响拓扑参考，未移植上游代码；真机听感待验证。
-- 非商用 `libech_dsp.so` 已从 v0.9.0 源码与构建配置移除：`jniLibs` 与 CMake 中均无该 `.so`，`EchidnaRack.kt` 改为加载 `whale_dsp`（类名仍叫 `EchidnaRack`，仅名存）。**v0.8.0 发布包仍含旧 `.so`**；本次正式 Release 资产需解包确认。
+- 非商用 `libech_dsp.so` 已从 v0.9.0 源码与构建配置移除；本次正式 Release APK 解包确认无 `libech_dsp.so`，含 `libwhale_dsp.so`、`liboboe.so`、`liboboe_audio_engine.so`；v0.8.0 Release 仍含旧库。
 
 ### 性能调优与音频输出（PR #79）
 - 大核绑核 CpuPin、Android 12+（API 31+）ADPF 性能提示会话、DeviceTierAutoTuner 自动分档已落地（代码级）：特征 / 合成线程绑核、ORT 线程亲和性、播放线程绑大核；设备表现与分档阈值待真机校准。
@@ -36,7 +36,8 @@
 
 ### 工程与验证
 - CI 纯 JVM 测试：源码 `@Test` 实数 **872 条**，CI 棘轮下限 **872**（`tools/ci-assert-tests.py` 的 `DEFAULT_MIN_TESTS`）；PR #82 的 verify 及合并后 main verify 均为 3/3 成功。
-- Release 由 GitHub Actions 云端签名构建；正式 APK 精确字节数、SHA-256 与 OTA 值以 Release 实际资产核验结果为准。
+- 正式签名 Release APK：**19,795,483 B = 18.88 MiB**；SHA-256 `1b2dbf8692f1fa0d7a30d48eaa0583fc305dc28224d92b657a0bb2639c036343`。云端 `apksigner` 核验成功，证书 RSA 4096 位。
+- OTA：`version_code=257`，下载 URL 指向 v0.9.0 Release，大小与 SHA-256 同上；Release 附件 `update.json` 由云端 release workflow 生成。
 
 ---
 

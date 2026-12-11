@@ -1,9 +1,9 @@
 # WhaleVC — Real-Time AI Voice Changer for Android
 
 [![中文 README](https://img.shields.io/badge/README-中文-blue.svg)](README.md)
-[![Release: v0.8.0](https://img.shields.io/badge/Release-v0.8.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
+[![Release: v0.9.0](https://img.shields.io/badge/Release-v0.9.0-brightgreen.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0)
 [![Main: v0.9.0](https://img.shields.io/badge/Main-v0.9.0-brightgreen.svg)](CHANGELOG.md)
-[![APK: 18.81 MiB](https://img.shields.io/badge/APK-18.81%20MiB-blue.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.8.0)
+[![APK: 18.88 MiB](https://img.shields.io/badge/APK-18.88%20MiB-blue.svg)](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 [![Platform: Android 10+](https://img.shields.io/badge/Platform-Android%2010%2B-green.svg)](https://developer.android.com)
 [![Tests: 872 @Test](https://img.shields.io/badge/Tests-872%20%40Test-green.svg)](tools/ci-assert-tests.py)
@@ -15,8 +15,8 @@ While you speak, your phone converts your voice into any RVC voice in real time,
 It also works as an offline workshop: pick an audio or video clip, convert the whole thing to a target voice, A/B compare, and share it.
 
 > **Version note:**
-> - Current `main` is the **v0.9.0 release candidate**, with `versionCode=257` and `versionName=0.9.0`. The signed package size, SHA-256, and OTA metadata will be filled from the actual official release assets.
-> - This README describes the v0.9.0 feature scope at current main (`53fdb4e2853e35b511af5426e47cef6b38adcefd`); items marked pending verification / experimental / planned still require their stated device or end-to-end validation.
+> - The latest official release is **v0.9.0** (2026-12-11), `versionCode=257`. The official `app-release.apk` is **19,795,483 B = 18.88 MiB**, SHA-256 `1b2dbf8692f1fa0d7a30d48eaa0583fc305dc28224d92b657a0bb2639c036343`; download it from the [GitHub Release](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0) or update in-app via OTA.
+> - This README describes v0.9.0 at release commit `c85807b4b8860c7a457cb3a66dd55320f8eb4a71`; items marked pending verification / experimental / planned still require their stated device or end-to-end validation.
 
 ---
 
@@ -29,7 +29,7 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 | Live ear-monitor toggle on Home / Dynamic Island | ✅ Landed | Controls local monitor playback only; disabling it does not mute virtual-mic injection |
 | New installs cover all 6 recording sources by default (including MIC) | ✅ Landed | Includes ordinary MIC sources such as WeChat / recorder; saved user selections are preserved |
 | Home-grown C++17 Whale DSP rack (WhaleRack) | ✅ Landed (listening pending verification) | Noise gate / 5-band EQ / high-pass / compressor / 16-line FDN reverb, sample-by-sample in-place processing; reverb off by default |
-| Non-commercial `libech_dsp.so` fully removed | ✅ Landed (on main) | Replaced by home-grown `libwhale_dsp.so`; **the v0.8.0 release package still contains the old `.so`** — confirm by unpacking the v0.9.0 release assets |
+| Non-commercial `libech_dsp.so` removed | ✅ Verified in Release APK | The v0.9.0 APK contains `libwhale_dsp.so`, `liboboe.so`, and `liboboe_audio_engine.so`, with no `libech_dsp.so`; the older v0.8.0 package still includes the old library |
 | Big-core pinning (CpuPin) + ADPF + automatic tiering | ✅ Landed (pending verification) | Wired up; on-device behavior and tier thresholds await real-device calibration |
 | Oboe AAudio low-latency output | 🧪 Experimental (off by default) | Opt-in only, falls back to AudioTrack on failure, pending verification |
 | RNNoise / GTCRN / DPDFNet — pick exactly one | ✅ / ✅ / 🧪 | Mutually exclusive, never stacked; DPDFNet is a Debug experiment with 20 ms landed latency |
@@ -46,7 +46,7 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 
 ## 1-Minute Quick Start
 
-1. **Install:** download the latest officially signed `app-release.apk` (v0.8.0) from [Releases](https://github.com/weijievpl/whale-vc/releases/latest), or upgrade in one tap from an older build via "Settings → Check for updates". On first launch, follow the guide to grant microphone, all-files access, unrestricted background battery, and the persistent notification permission.
+1. **Install:** download the officially signed `app-release.apk` from the [v0.9.0 Release](https://github.com/weijievpl/whale-vc/releases/tag/v0.9.0), or upgrade in one tap from an older build via "Settings → Check for updates". On first launch, follow the guide to grant microphone, all-files access, unrestricted background battery, and the persistent notification permission.
 2. **Get the base models:** in "Settings → Native engine", download or locally import the `HuBERT` and `RMVPE` base models (network is used only when you tap).
 3. **Import a voice:** on the "Models" page, tap **`+ Import`** at the top right and pick a stock RVC `.pth` (optionally with its `.index`) or a `.zip` voice pack; the phone quantizes and registers it automatically. A single-tier fast build is available at import time.
 4. **Go live:** turn on **One-tap voice changing** on Home. Once the local engine is ready, it tries Shizuku injection first and automatically tries root if Shizuku is unavailable; if neither injection route works, local listening remains available. The Home page and Dynamic Island both expose the ear-monitor toggle; the Quick Settings tile can also start / stop voice changing.
@@ -72,7 +72,7 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 
 ### 3. Fully native engine: Whale DSP rack, core pinning, and pick-one denoising (PR #79)
 - **Whale DSP rack — landed:** `whale_dsp_rack.hpp` (C++17, built as `libwhale_dsp.so`) with a noise gate (threshold −50 dB), 5-band EQ (120 / 400 / 1000 / 3000 / 8000 Hz, Q 0.9), high-pass (80 Hz), compressor (threshold −24 dB, ratio 3.0), and 16-line FDN reverb (wet 0.12); sample-by-sample in-place processing with zero heap allocation on the hot path. **Reverb is off by default** and none of the six presets enables it. Airwindows Galactic is a reverb-topology reference only — **no upstream code was ported**. Real-device listening is pending verification.
-- **Non-commercial dependency removed:** neither `jniLibs` nor CMake contains `libech_dsp.so`; `EchidnaRack.kt` now loads `whale_dsp` (the class name remains for compatibility). The older v0.8.0 release still contains the old `.so`; the v0.9.0 release asset will be inspected as part of release verification.
+- **Non-commercial dependency removed:** inspection of the v0.9.0 Release APK confirms it contains no `libech_dsp.so` and does contain the home-grown `libwhale_dsp.so`; the compatibility class/JNI names remain. The older v0.8.0 APK still includes the old library.
 - **Performance tuning — landed (pending verification):** big-core pinning with CpuPin (feature / synthesis threads pinned, ORT thread affinity, playback thread on a big core), Android 12+ (API 31+) ADPF performance-hint sessions, and DeviceTierAutoTuner adapting thread counts and tiers from logical-core count / big-core IDs — wired up, with on-device behavior and tier thresholds awaiting real-device calibration.
 - **Oboe AAudio output is experimental:** off by default, requires an explicit user opt-in (and API ≥ 26 with AEC available), and falls back to AudioTrack on failure; pending on-device verification.
 - **Denoising is pick-one, not three stacked layers:** RNNoise (default light denoising, landed), GTCRN (on-demand, signature-verified download; the model is not bundled in the APK; landed, pending verification), DPDFNet (a Debug experiment switch, this process only, landed latency **20 ms** — 2 hops × 480 samples @48 kHz; Kotlin / ORT parity and device acceptance are unfinished). Enabling one disables the others.
@@ -105,7 +105,7 @@ It also works as an offline workshop: pick an audio or video clip, convert the w
 | `v0.6.0` | ✅ Released | `app-release.apk` | `89,538,335 B` (`85.39 MiB`) | Baseline | M1 rootless Shizuku injection, SPSC pipeline, 269 tests |
 | `v0.7.0` | ✅ Released | `app-release.apk` | `19,502,768 B` (`18.60 MiB`) | −78.22% vs 0.6.0 | M2 on-device `.pth` / `.index` import, M3 native 48 kHz engine, 371 tests |
 | **`v0.8.0`** | ✅ Officially released | `app-release.apk` | **`19,723,144 B` (`18.81 MiB`)**, SHA-256 `cfc93d85…4ec3c` | Per release assets | PR #71 / #72 / #73 closed out: liquid glass / Dynamic Island / root hotkeys / audio upgrades / 632 tests (old figure, see below) |
-| `v0.9.0` | ✅ Release candidate (tag / cloud-signed release workflow follows) | Official Release `app-release.apk` | To be measured from release asset | — | Native Whale DSP, performance tuning, one-tap voice changing / live ear-monitor and all six recording sources, 872 tests |
+| **`v0.9.0`** | ✅ Official release | Release `app-release.apk` | **`19,795,483 B` (`18.88 MiB`)**, SHA-256 `1b2dbf8692f1fa0d7a30d48eaa0583fc305dc28224d92b657a0bb2639c036343` | −77.89% vs 0.6.0 | Whale DSP, performance tuning, one-tap voice changing / live ear-monitor, six recording sources, 872 tests |
 
 > APK byte counts record only the measured officially signed `app-release.apk` from GitHub Releases; Debug or unsigned builds are never used for official size claims. The v0.8.0 figure of 18.81 MiB was re-measured for this edition (the old README left it blank as "pending release-workflow verification"; the ~18.9 MiB in the task brief overstates it by about 0.09 MiB and has been corrected).
 
@@ -152,7 +152,7 @@ flowchart LR
 | `v0.6.0` | ✅ Released | Rootless Shizuku injection, SPSC pipeline, official signing and OTA |
 | `v0.7.0` | ✅ Released | On-device `.pth` import, fully native 48 kHz ORT engine |
 | `v0.8.0` | ✅ Released | Liquid-glass bottom bar / Dynamic Island, root volume keys, soundboard / vinyl / denoising / voice profiles, performance HUD |
-| `v0.9.0` | ✅ Release candidate (tag / cloud-signed release workflow follows) | Native Whale DSP, CpuPin / ADPF, experimental Oboe / DPDFNet, automatic voice changing and live ear-monitor; the voice plaza remains planned / experimental |
+| `v0.9.0` | ✅ Released | Native Whale DSP, CpuPin / ADPF, experimental Oboe / DPDFNet, automatic voice changing and live ear-monitor; the voice plaza remains planned / experimental |
 
 ---
 
