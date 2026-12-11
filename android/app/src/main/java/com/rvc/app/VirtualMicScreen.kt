@@ -169,7 +169,7 @@ fun VirtualMicScreen(
                                     .background(if (selected) GlassPalette.selectedGlassFill() else GlassPalette.pillFloatingSurface())
                                     .border(1.dp, if (selected) GlassPalette.selectedGlassRim() else GlassPalette.wellBorder(), GlassPalette.PillShape)
                                     .semantics { role = Role.RadioButton; this.selected = selected }
-                                    .clickable { vm.setInjectMode(mode) }
+                                    .clickable(enabled = !injectOpening) { vm.setInjectMode(mode) }
                                     .padding(horizontal = 6.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -320,7 +320,7 @@ fun VirtualMicScreen(
                             // 旧代码直接同步调用，6 次 su 串行把主线程堵死 → 闪退。
                             scope.launch {
                                 notice = "正在自检…"
-                                notice = vm.selfTestInject()
+                                notice = vm.selfTestInject().summary
                                 snapshot = vm.probeVirtualMic()
                             }
                         },

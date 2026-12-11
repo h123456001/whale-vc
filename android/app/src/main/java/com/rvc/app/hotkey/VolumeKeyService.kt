@@ -12,6 +12,7 @@ import com.rvc.app.island.IslandCommand
 import com.rvc.app.island.IslandStateBus
 import android.os.Handler
 import android.os.Looper
+import com.rvc.app.VolumeKeyServicePolicy
 
 /** Key-only service: explicitly does not retrieve window content. */
 class VolumeKeyService:AccessibilityService() {
@@ -35,7 +36,7 @@ class VolumeKeyService:AccessibilityService() {
     }
     override fun onKeyEvent(event:KeyEvent):Boolean {
         if (!VolumeKeyTransportController.accessibilityMayHandle()) return false
-        if (event.repeatCount > 0) return true
+        if (!VolumeKeyServicePolicy.shouldIntercept(event.keyCode, event.repeatCount)) return false
         val key=when(event.keyCode){ KeyEvent.KEYCODE_VOLUME_DOWN->VolumeKeyStateMachine.Key.VOLUME_DOWN; KeyEvent.KEYCODE_VOLUME_UP->VolumeKeyStateMachine.Key.VOLUME_UP; else->return false }
         val action=if(event.action==KeyEvent.ACTION_DOWN) VolumeKeyStateMachine.Action.DOWN else VolumeKeyStateMachine.Action.UP
         val wasDown=machine.isDown()
