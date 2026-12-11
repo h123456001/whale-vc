@@ -1386,6 +1386,12 @@ object VirtualMicEngine {
                 return null
             }
         }
+        val chmod = WhaleShizukuLauncher.shellCmd("chmod 444 '$remote'; echo __WVC_RC__=\$?")
+        if (!commandOk(chmod)) {
+            WhaleShizukuLauncher.shellCmd("rm -f '$remote'")
+            lastError = "Shizuku 无法设置自检 dex 权限"
+            return null
+        }
         return remote
     }
 

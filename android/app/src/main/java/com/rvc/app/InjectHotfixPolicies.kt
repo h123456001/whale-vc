@@ -17,8 +17,8 @@ object VolumeKeyServicePolicy {
 }
 
 object SelfTestTonePlan {
-    const val TONE_MS = 400
-    const val PAUSE_MS = 0L
+    const val TONE_MS = 200
+    const val PAUSE_MS = 180L
     fun shouldFeed(channelOpen: Boolean, probeRunning: Boolean, cancelled: Boolean): Boolean =
         channelOpen && probeRunning && !cancelled
 }

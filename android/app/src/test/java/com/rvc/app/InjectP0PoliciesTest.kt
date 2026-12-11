@@ -82,7 +82,8 @@ class InjectP0PoliciesTest {
         assertFalse(SelfTestTonePlan.shouldFeed(false, true, false))
         assertFalse(SelfTestTonePlan.shouldFeed(true, false, false))
         assertFalse(SelfTestTonePlan.shouldFeed(true, true, true))
-        assertEquals(400, SelfTestTonePlan.TONE_MS)
+        assertEquals(200, SelfTestTonePlan.TONE_MS)
+        assertEquals(180L, SelfTestTonePlan.PAUSE_MS)
     }
 
     @Test fun detachedCleanupRunsRootTeardownOnlyForRootMode() {
